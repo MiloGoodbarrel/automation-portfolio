@@ -251,4 +251,4 @@ To adapt this script for your organization:
 
 **Last Updated:** January 2026  
 **Original Implementation:** March 2019  
-**Production Status:** Successfully running for 5+ years, 500,000+ sync operations
+**Production Status:** Successfully running for 5+ years
