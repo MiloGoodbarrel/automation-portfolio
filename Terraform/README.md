@@ -1,7 +1,11 @@
 # Terraform E-Commerce Infrastructure
 
-**Author:** Luis Ramirez  
-**Created:** October-November 2019  
+> This folder holds two independent stacks: the AWS e-commerce platform described below,
+> and an **Azure landing zone** in [`azure-landing-zone/`](azure-landing-zone/README.md)
+> (hub-and-spoke network, monitoring, backup, Key Vault, policy).
+
+**Author:** Luis Ramirez
+**Created:** October-November 2019
 **Project:** Black Friday High-Traffic E-Commerce Infrastructure
 
 ## Business Context
@@ -197,15 +201,15 @@ aws autoscaling describe-scaling-activities \
 
 ## Terraform Best Practices Demonstrated
 
-✅ **Modular Design**: Reusable modules for networking, compute, database  
-✅ **Remote State**: S3 backend with DynamoDB locking  
-✅ **Input Validation**: Strongly-typed variables with defaults  
-✅ **Output Values**: Expose critical endpoints and IDs  
-✅ **Sensitive Data**: Marked sensitive outputs (passwords, endpoints)  
-✅ **Tagging Strategy**: Consistent tags for cost allocation  
-✅ **Lifecycle Management**: `create_before_destroy` for zero-downtime updates  
-✅ **IAM Least Privilege**: Scoped instance profiles and roles  
-✅ **Security Baselines**: Reusable secure S3 bucket module  
+✅ **Modular Design**: Reusable modules for networking, compute, database
+✅ **Remote State**: S3 backend with DynamoDB locking
+✅ **Input Validation**: Strongly-typed variables with defaults
+✅ **Output Values**: Expose critical endpoints and IDs
+✅ **Sensitive Data**: Marked sensitive outputs (passwords, endpoints)
+✅ **Tagging Strategy**: Consistent tags for cost allocation
+✅ **Lifecycle Management**: `create_before_destroy` for zero-downtime updates
+✅ **IAM Least Privilege**: Scoped instance profiles and roles
+✅ **Security Baselines**: Reusable secure S3 bucket module
 
 ## Cost Optimization
 
@@ -262,8 +266,8 @@ terraform-ecommerce-infrastructure/
 
 ## Contact
 
-**Luis Ramirez**  
-*Infrastructure Engineer / Cloud Architect*  
+**Luis Ramirez**
+*Infrastructure Engineer / Cloud Architect*
 10+ years experience in cloud infrastructure and automation
 
 ---

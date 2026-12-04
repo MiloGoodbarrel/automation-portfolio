@@ -60,11 +60,15 @@ jobs:
       - run: python -m compileall -q Python/
 
   terraform:
-    name: Terraform (fmt + validate)
+    name: Terraform (${{ matrix.stack }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        stack: [Terraform, Terraform/azure-landing-zone]
     defaults:
       run:
-        working-directory: Terraform
+        working-directory: ${{ matrix.stack }}
     steps:
       - uses: actions/checkout@v4
       - uses: hashicorp/setup-terraform@v3

@@ -10,9 +10,20 @@ powershell-automation/
 ├── Security/              # Access control, verification systems
 ├── ActiveDirectory/       # AD queries and user management
 ├── Registry/              # Registry-based configurations
-├── Cloud/                 # Microsoft 365, Entra ID, Azure AD Connect
-└── Examples/              # Sample configuration files
+├── Cloud/                 # Microsoft 365, Entra ID, Azure AD Connect, Azure backup coverage
+└── Monitoring/            # Unified Azure / Azure Local / Rubrik health checks
 ```
+
+## 🩺 Monitoring
+
+**Monitoring/Invoke-InfrastructureHealthCheck.ps1** + **InfraHealth** module -
+one scheduled check across Microsoft Azure (Resource Health, fired alerts, Service
+Health, failed backups via Resource Graph), Azure Local (node, CSV, storage pool,
+disk, Health Service faults, Arc registration) and Rubrik Security Cloud (cluster
+connectivity, failed jobs, SLA compliance). Produces an HTML dashboard with runbook
+links, a Teams/Slack alert, JSON/CSV history and scheduler-friendly exit codes. A
+failing collector is reported as Critical, so a broken monitor is never shown as healthy.
+See [Monitoring/README.md](Monitoring/README.md).
 
 ## 🚀 Featured Scripts
 

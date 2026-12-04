@@ -11,7 +11,8 @@ Cloud/
 ├── Intune/           # Device compliance reporting
 ├── Teams/            # Team ownership and membership reporting
 ├── SharePoint/       # External sharing audits
-└── AADConnect/       # Azure AD Connect sync status and sync triggers
+├── AADConnect/       # Azure AD Connect sync status and sync triggers
+└── Azure/            # Azure Backup coverage and compliance
 ```
 
 ## ✅ Included Scripts
@@ -60,6 +61,15 @@ Cloud/
 
 - **Invoke-AADConnectDeltaSync.ps1**
   Triggers a Delta or Initial Azure AD Connect sync cycle.
+
+### Azure
+- **Get-AzureBackupCoverageReport.ps1**
+  Audits Azure Backup across all subscriptions with Azure Resource Graph (Reader only):
+  unprotected VMs, SQL Server VMs without workload backup, stopped/failed/stale protection,
+  failed jobs, policies below the retention standard, and vaults without soft delete or
+  immutability. Outputs a findings CSV, a VM coverage CSV (audit evidence), an HTML
+  summary with coverage %, and exits 1 on Critical/High findings. VMs tagged
+  `BackupExempt=true` are listed for review instead of flagged.
 
 ## 🔐 Authentication & Modules
 

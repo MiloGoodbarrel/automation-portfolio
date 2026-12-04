@@ -1,0 +1,6 @@
+# terraform init -backend-config=backend.hcl
+resource_group_name  = "rg-tfstate"
+storage_account_name = "sttfstatecorp001"
+container_name       = "tfstate"
+key                  = "azure-landing-zone/prod.tfstate"
+use_azuread_auth     = true

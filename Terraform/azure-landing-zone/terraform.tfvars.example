@@ -1,0 +1,44 @@
+subscription_id = "00000000-0000-0000-0000-000000000000"
+location        = "westus3"
+environment     = "prod"
+name_prefix     = "corp"
+
+tags = {
+  Owner      = "Infrastructure"
+  CostCenter = "IT"
+  ManagedBy  = "Terraform"
+}
+
+hub_address_space = "10.100.0.0/22"
+
+spokes = {
+  app = {
+    address_space = "10.101.0.0/22"
+    subnets = {
+      web = "10.101.0.0/24"
+      app = "10.101.1.0/24"
+    }
+  }
+  data = {
+    address_space = "10.102.0.0/22"
+    subnets = {
+      sql = "10.102.0.0/24"
+    }
+  }
+}
+
+alert_emails = ["it-ops@example.com"]
+# alert_webhook_url = "https://..."   # Teams workflow / Slack / ServiceNow - keep out of git
+
+backup_retention = {
+  daily   = 30
+  weekly  = 12
+  monthly = 12
+}
+backup_storage_redundancy = "GeoRedundant"
+backup_immutability       = "Unlocked"
+
+key_vault_allowed_ips = ["203.0.113.10/32"]
+
+enable_policy_assignments = true
+allowed_locations         = ["westus3", "westus2", "global"]

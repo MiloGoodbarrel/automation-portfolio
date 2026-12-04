@@ -34,6 +34,9 @@ env/
 .terraform/
 .terraform.lock.hcl
 terraform.tfvars
+*.auto.tfvars
+backend.hcl
+infra-health-config.json
 crash.log
 
 # macOS

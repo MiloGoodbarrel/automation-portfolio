@@ -27,15 +27,17 @@ These scripts were written between **2018-2024** during my tenure managing heter
 
 ```
 automation-portfolio/
-├── PowerShell/              # Windows, AD, Microsoft 365/Entra automation (45 scripts)
+├── PowerShell/              # Windows, AD, Microsoft 365/Entra/Azure automation (49 files)
 │   ├── ActiveDirectory/     # User lifecycle, HRIS sync, AD health monitoring
 │   ├── Security/            # JIT admin access, lockout investigation, certificate monitoring
 │   ├── ComputerManagement/  # Capacity forecasting, file share management, patch orchestration
 │   ├── Registry/            # OS upgrade controls, IPv6 management
-│   ├── Cloud/               # Microsoft 365, Entra ID, Azure AD Connect
+│   ├── Monitoring/          # Unified Azure / Azure Local / Rubrik health checks
+│   ├── Cloud/               # Microsoft 365, Entra ID, Azure AD Connect, Azure backup
 │   │   ├── ExchangeOnline/  # Mailbox management, delegation, quotas
 │   │   ├── EntraID/         # PIM, licenses, Conditional Access, MFA
 │   │   ├── AADConnect/      # Sync status and triggers
+│   │   ├── Azure/           # Backup coverage and compliance
 │   │   ├── Intune/          # Device compliance reporting
 │   │   ├── Teams/           # Ownership and membership audits
 │   │   └── SharePoint/      # External sharing audits
@@ -54,8 +56,9 @@ automation-portfolio/
 │   ├── Reporting/           # Service health monitoring with webhook alerts
 │   └── README.md
 │
-├── Terraform/               # AWS cloud infrastructure (24 files)
-│   ├── modules/             # Reusable IaC modules (networking, security, auto-scaling, S3)
+├── Terraform/               # AWS and Azure infrastructure as code
+│   ├── modules/             # AWS modules (networking, security, auto-scaling, S3)
+│   ├── azure-landing-zone/  # Azure hub-and-spoke, monitoring, backup, Key Vault, policy
 │   └── README.md
 │
 ├── tools/                   # Repo tooling (PowerShell 5.1/7 syntax checker used by CI)
@@ -66,6 +69,24 @@ automation-portfolio/
 ---
 
 ## 🎯 Key Projects & Achievements
+
+### ⭐ **Azure Landing Zone, Monitoring & Backup Assurance** (Terraform + PowerShell)
+**Business Impact:** One foundation and one view of health for hybrid Azure, Azure Local and Rubrik estates - built from brownfield migration and monitoring-platform work
+
+- **Landing zone (Terraform/AzureRM 4.x):** hub-and-spoke VNets with peering and NSGs,
+  Log Analytics, Service/Resource Health alerts, Recovery Services vault (soft delete,
+  immutability, cross-region restore) with an enhanced VM policy, failed-backup log
+  alert, RBAC Key Vault, and baseline Azure Policy
+- **Unified health check:** Azure (Resource Graph), Azure Local clusters and Rubrik
+  Security Cloud in one dashboard with runbook links and Teams/Slack alerts; collector
+  failures surface as Critical instead of silently going green
+- **Backup coverage audit:** finds unprotected VMs and SQL VMs, failing or stale backups,
+  short retention and unsafe vault settings across all subscriptions; CSVs serve as
+  audit evidence
+
+**Files:** `Terraform/azure-landing-zone/`, `PowerShell/Monitoring/`, `PowerShell/Cloud/Azure/Get-AzureBackupCoverageReport.ps1`
+
+---
 
 ### 1. **HRIS-to-Active Directory Sync** (PowerShell)
 **Business Impact:** Automated user lifecycle for large enterprise workforce, significantly reducing manual errors
@@ -182,8 +203,8 @@ automation-portfolio/
 | **Windows** | PowerShell 5.1, PowerShell 7+ | Active Directory, Group Policy, CIM, Microsoft Graph, Event Logs |
 | **macOS** | Bash | JAMF Pro, system_profiler, dscl, defaults, Homebrew |
 | **Cross-Platform** | Python 3.8+ | platform, subprocess, winreg, ldap3, requests |
-| **Cloud** | Terraform (HCL) | AWS (VPC, EC2, RDS, ALB, CloudFront, WAF, ElastiCache) |
-| **Tools** | Git, VS Code, GitHub Actions | PSScriptAnalyzer, ShellCheck, ruff, JSON/CSV, REST APIs, WinRM |
+| **Cloud** | Terraform (HCL), PowerShell (Az) | Azure (VNet, Log Analytics, Azure Monitor, Recovery Services, Key Vault, Policy, Resource Graph, Azure Local), AWS (VPC, EC2, RDS, ALB, CloudFront, WAF, ElastiCache) |
+| **Tools** | Git, VS Code, GitHub Actions | PSScriptAnalyzer, ShellCheck, ruff, GraphQL/REST APIs (Rubrik, Microsoft Graph), Teams/Slack webhooks, WinRM |
 
 ---
 
@@ -282,11 +303,11 @@ These scripts are **portfolio examples** demonstrating real-world automation pat
 
 | Category | Script Count | Date Range | Lines of Code |
 |----------|--------------|------------|---------------|
-| PowerShell | 45 scripts | 2018-2026 | ~12,300 lines |
+| PowerShell | 49 files | 2018-2026 | ~13,400 lines |
 | Bash | 23 scripts | 2019-2026 | ~2,800 lines |
 | Python | 4 scripts | 2020-2026 | ~1,700 lines |
-| Terraform | 24 files | 2019-2026 | ~2,200 lines |
-| **Total** | **96 files** | **2018-2026** | **~19,000 lines** |
+| Terraform | 45 files (AWS + Azure) | 2019-2026 | ~3,300 lines |
+| **Total** | **121 files** | **2018-2026** | **~21,300 lines** |
 
 ---
 

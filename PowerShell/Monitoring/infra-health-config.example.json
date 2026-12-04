@@ -1,0 +1,40 @@
+{
+  "title": "Infrastructure Health - Production",
+
+  "azure": {
+    "enabled": true,
+    "useManagedIdentity": false,
+    "subscriptionIds": [],
+    "backupLookbackHours": 24
+  },
+
+  "azureLocal": {
+    "enabled": true,
+    "clusters": ["hci-cluster01.corp.local", "hci-cluster02.corp.local"],
+    "checkAzureRegistration": true
+  },
+
+  "rubrik": {
+    "enabled": true,
+    "url": "https://contoso.my.rubrik.com",
+    "clientId": "client|00000000-0000-0000-0000-000000000000",
+    "clientSecret": { "secretName": "RubrikServiceAccountSecret" },
+    "lookbackHours": 24,
+    "queries": {}
+  },
+
+  "notification": {
+    "type": "Teams",
+    "webhookUrl": { "secretName": "InfraHealthTeamsWebhook" },
+    "dashboardUrl": "https://intranet.corp.local/infra-health/health-dashboard.html"
+  },
+
+  "runbooks": {
+    "Azure/Backup": "https://wiki.corp.local/runbooks/azure-backup-failure",
+    "Azure/ResourceHealth": "https://wiki.corp.local/runbooks/azure-resource-unavailable",
+    "Azure/ServiceHealth": "https://wiki.corp.local/runbooks/azure-service-incident",
+    "AzureLocal/*": "https://wiki.corp.local/runbooks/azure-local",
+    "Rubrik/*": "https://wiki.corp.local/runbooks/rubrik",
+    "Collector/*": "https://wiki.corp.local/runbooks/monitoring-collector-failure"
+  }
+}
