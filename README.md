@@ -1,18 +1,39 @@
 # IT Automation & Infrastructure Portfolio
 
 **Luis Ramirez**
-*Systems Administrator | Infrastructure Engineer*
-10+ Years Enterprise IT Experience
+*IT Systems Engineer II | Systems & Cloud Engineer*
+14+ Years Enterprise IT Experience &middot; [LinkedIn](https://www.linkedin.com/in/luis-ramirez-3a52413a)
 
 ---
 
 ## 📌 About This Repository
 
-This repository showcases automation scripts and infrastructure-as-code developed throughout my career in enterprise IT operations. The scripts span **Windows Active Directory, Microsoft 365/Entra ID/Intune/SharePoint/Teams, macOS/JAMF Pro, cross-platform Python tools, and AWS cloud infrastructure**.
+This repository showcases automation scripts and infrastructure-as-code developed throughout my career in enterprise IT operations. The scripts span **Microsoft Azure and Azure Local, Windows Active Directory, Microsoft 365/Entra ID/Intune/SharePoint/Teams, macOS/JAMF Pro, Rubrik, cross-platform Python tools, and AWS and Azure infrastructure-as-code**.
+
+I'm a systems engineer with 14+ years designing, implementing and supporting enterprise
+servers, storage, virtualization and networks across Azure, AWS and Google Cloud. My
+focus is identity (Active Directory, Entra ID, ADFS, SSO, Conditional Access), endpoint
+lifecycle (Intune, Autopilot, JAMF, SCCM), monitoring and backup, and automating the
+work that slows teams down - in regulated environments (PCI, GDPR).
+
+### Career at a Glance
+
+| Years | Role | Where the work in this repo comes from |
+|-------|------|----------------------------------------|
+| 2026 | **Systems & Cloud Engineer** - Prestige Financial | Azure / Microsoft 365 tenant administration, audit remediation, alerting, backup vaults |
+| 2026 | **Systems Engineer** - Swire Coca-Cola (via ConsultNet) | Centralized health monitoring for Rubrik, Azure and Azure Local; brownfield Azure migration with Microsoft; ServiceNow rollout |
+| 2024-2025 | **Systems Engineer** - Vive Financial | Certificate and M365 app management, patching, RDS/VDI, ADFS, health/capacity/patch-compliance reporting |
+| 2017-2023 | **Systems Engineer / Jr. Systems Administrator / IT Specialist** - Young Living Essential Oils | HRIS-to-AD onboarding/offboarding, ADFS-to-Entra ID migration, JAMF and Intune Autopilot rollouts, WSUS/AWS Systems Manager patching for PCI/GDPR, Terraform, Azure DevOps |
+| 2014-2017 | **Field Service Specialist** - CHG Healthcare | Windows, macOS and Linux endpoint support and security |
+| 2011-2014 | **IT Systems Administrator** - Compusoft Development | Domain controllers, DNS, LDAP, Linux web servers, Oracle/MySQL/SQL Server DBA, Google Workspace |
+
+**Education:** B.S. Information Systems, Western Governors University (2019)
+**Certifications (earned 2013-2018):** CompTIA A+, Network+, Linux+ &middot; Cisco CCENT &middot; Microsoft MCSE, MCITP (Windows Server, SQL Server)
+**Languages:** English, Spanish, Portuguese
 
 ### Timeline & Evolution
 
-These scripts were written between **2018-2024** during my tenure managing heterogeneous enterprise environments (500-2,000+ endpoints). They have been:
+These scripts were written between **2018 and 2026** across the roles above, in heterogeneous enterprise environments (500-2,000+ endpoints). They have been:
 
 - ✅ **Generalized** - Removed company-specific details to make them organization-agnostic
 - ✅ **Modernized** - Updated syntax, error handling, and logging for current best practices
@@ -210,21 +231,28 @@ automation-portfolio/
 
 ## 📈 Skills Demonstrated
 
-### Enterprise Systems Administration
-- **Active Directory**: User lifecycle automation, group management, health monitoring, stale object cleanup
-- **Security**: Zero-trust access controls, compliance auditing, certificate management, baseline validation
-- **Automation**: Scheduled tasks, event-driven workflows, API integration, error handling
-- **Monitoring**: CloudWatch-style logging, capacity forecasting, health checks, alerting
+### Identity & Security
+- **Identity**: Active Directory, Entra ID, ADFS, SSO, Conditional Access, PIM, HRIS-driven provisioning and deprovisioning, access governance
+- **Security & compliance**: Just-in-time admin access, certificate management, baseline validation, audit evidence and control remediation (PCI, GDPR)
 
-### Infrastructure as Code
-- **Terraform**: Modular design, remote state, auto-scaling policies, high availability
-- **Cloud Architecture**: Multi-tier applications, load balancing, CDN, database replication
-- **Security**: WAF configuration, network segmentation, encryption, IAM least-privilege
+### Cloud & Infrastructure
+- **Azure**: Tenant administration, landing zones, brownfield migration, Azure Monitor, Recovery Services, Key Vault, Azure Policy, Azure Local
+- **AWS / GCP**: VPC, EC2, RDS, CloudFront, WAF, Systems Manager patching; VM provisioning, networking and IAM
+- **Infrastructure as code & DevOps**: Terraform modules and remote state, Azure DevOps and GitHub Actions pipelines, Docker, Kubernetes troubleshooting, Ansible
+- **Virtualization & storage**: VMware ESXi, Hyper-V, VDI/RDS, Rubrik backup
 
-### Multi-Platform Expertise
-- **Windows**: PowerShell DSC, registry management, WMI queries, SCCM integration
-- **macOS**: JAMF Pro policies, package deployment, configuration profiles, shell scripting
-- **Linux**: System administration, package management, systemd, cron jobs
+### Operations
+- **Monitoring**: Unified health dashboards (Azure, Azure Local, Rubrik), alerting and runbooks, capacity forecasting
+- **Backup & DR**: Backup vault design, coverage auditing, restore validation, recovery readiness testing
+- **Patching**: WSUS and AWS Systems Manager orchestration, patch-compliance reporting
+- **ITSM**: ServiceNow implementation and testing, Jira Service Management, incident triage and root-cause analysis
+
+### Platforms
+- **Windows**: PowerShell 5.1/7, Group Policy, registry, CIM/WMI, SCCM
+- **Endpoints**: Intune, Autopilot, compliance policies, JAMF Pro, configuration profiles
+- **Linux**: Server administration, DNS/DHCP, web servers
+- **Collaboration**: Microsoft 365, Google Workspace, Slack, Zoom, telephony integrations
+- **Databases**: SQL Server, Oracle, MySQL
 
 ---
 
@@ -349,4 +377,4 @@ This portfolio is shared for **educational and demonstration purposes**. The scr
 ---
 
 *Last Updated: December 2026*
-*Portfolio represents work completed between 2018-2024, updated and documented in 2026*
+*Portfolio represents work completed between 2018 and 2026*
