@@ -1,4 +1,4 @@
-################################################
+﻿################################################
 # Author: Luis Ramirez                         #
 # Updated 6-17-2020                            #
 #                                              #
@@ -14,7 +14,10 @@
 Author: Luis Ramirez
 #>
 
-$Key = 'HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\'
+# Must be a PowerShell provider path (HKLM:\). A bare 'HKEY_LOCAL_MACHINE\...' string is
+# treated as a relative FILESYSTEM path, and New-Item -Force would create folders on disk.
+# Note: Microsoft recommends 0x20 (prefer IPv4) over disabling IPv6; a reboot is required.
+$Key = 'HKLM:\SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters'
 $Dword = 'DisabledComponents'
 $Value = '255'
 
@@ -43,4 +46,3 @@ else {
         Write-Host "IPv6 disabled (key and value created)" -ForegroundColor Green
     }
 }
-        

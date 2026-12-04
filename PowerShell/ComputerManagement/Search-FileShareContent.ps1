@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Enhanced file share search with move/delete detection and recovery assistance.
 
@@ -69,22 +69,22 @@
 
 .EXAMPLE
     .\Search-FileShareContent.ps1 -SearchPattern "Budget2024.xlsx" -SharePaths "\\server\Finance","\\server\Accounting"
-    
+
     Searches for Budget2024.xlsx across Finance and Accounting shares.
 
 .EXAMPLE
     .\Search-FileShareContent.ps1 -SearchPattern "*.pdf" -IncludeDeleted -SharePaths "\\server\HR"
-    
+
     Finds all PDFs including deleted files in shadow copies.
 
 .EXAMPLE
     .\Search-FileShareContent.ps1 -SearchPattern "ProjectX" -BaselinePath "C:\Baselines\FileShare_20240101.csv"
-    
+
     Compares current state to baseline to detect moved/renamed items.
 
 .EXAMPLE
     .\Search-FileShareContent.ps1 -SearchPattern "Q4Report*" -ModifiedAfter "2024-01-01" -ExportPath "C:\Reports\SearchResults.csv"
-    
+
     Finds Q4 reports modified in 2024 and exports results.
 
 .NOTES
@@ -92,12 +92,12 @@
     Created: 5-8-2021
     Updated: 1-24-2026
     Version: 2.3
-    
+
     Requirements:
     - Read access to target shares
     - VSS (Volume Shadow Copy Service) for deleted file detection
     - PowerShell 5.1 or later
-    
+
     Change Log:
     2.3 - Added hash-based duplicate detection, improved shadow copy search
     2.2 - Baseline comparison for move detection
@@ -165,9 +165,9 @@ function Get-FileHashQuick {
 # Function to search current files
 function Search-CurrentFiles {
     param([string]$SharePath, [string]$Pattern)
-    
+
     Write-Host "Searching: $SharePath..." -ForegroundColor Yellow
-    
+
     try {
         $searchParams = @{
             Path = $SharePath
@@ -175,20 +175,21 @@ function Search-CurrentFiles {
             Recurse = $true
             ErrorAction = 'SilentlyContinue'
         }
-        
+
         if ($SearchDepth -ge 0) {
             $searchParams['Depth'] = $SearchDepth
         }
-        
-        $files = Get-ChildItem @searchParams -File
-        $folders = Get-ChildItem @searchParams -Directory
-        
+
+        # @() so a single result is still an array (FileInfo has no op_Addition)
+        $files = @(Get-ChildItem @searchParams -File)
+        $folders = @(Get-ChildItem @searchParams -Directory)
+
         foreach ($item in ($files + $folders)) {
             # Apply filters
             if ($MinSizeKB -and $item.Length -lt ($MinSizeKB * 1KB)) { continue }
             if ($MaxSizeKB -and $item.Length -gt ($MaxSizeKB * 1KB)) { continue }
             if ($ModifiedAfter -and $item.LastWriteTime -lt $ModifiedAfter) { continue }
-            
+
             $result = [PSCustomObject]@{
                 Name = $item.Name
                 FullPath = $item.FullName
@@ -202,12 +203,12 @@ function Search-CurrentFiles {
                 Hash = $null
                 RecoveryAction = $null
             }
-            
+
             if ($ShowMetadata) {
                 try {
                     $acl = Get-Acl $item.FullName -ErrorAction SilentlyContinue
                     $result.Owner = $acl.Owner
-                    
+
                     if (-not $item.PSIsContainer) {
                         $result.Hash = Get-FileHashQuick -FilePath $item.FullName
                     }
@@ -215,49 +216,93 @@ function Search-CurrentFiles {
                     # Metadata collection failed, continue
                 }
             }
-            
+
             $script:searchResults += $result
         }
-        
+
         Write-Host "  Found: $($files.Count) files, $($folders.Count) folders" -ForegroundColor Green
-        
+
     } catch {
         Write-Host "  Error searching $SharePath : $_" -ForegroundColor Red
     }
 }
 
+# Translate a UNC path on THIS server to its local path (shadow copies are per local volume)
+function Resolve-LocalSharePath {
+    param([string]$Path)
+
+    if ($Path -match '^\\\\([^\\]+)\\([^\\]+)(\\.*)?$') {
+        $server = $Matches[1]
+        $shareName = $Matches[2]
+        $rest = "$($Matches[3])".TrimStart('\')
+
+        $isLocal = $server -in @($env:COMPUTERNAME, 'localhost', '.') -or $server -like "$env:COMPUTERNAME.*"
+        if (-not $isLocal) { return $null }
+
+        $share = Get-SmbShare -Name $shareName -ErrorAction SilentlyContinue
+        if (-not $share) { return $null }
+        if ($rest) { return (Join-Path $share.Path $rest) }
+        return $share.Path
+    }
+    return $Path
+}
+
 # Function to search shadow copies for deleted files
+# Must run elevated ON the file server that hosts the share.
 function Search-ShadowCopies {
     param([string]$SharePath, [string]$Pattern)
-    
-    Write-Host "`nSearching shadow copies for deleted files..." -ForegroundColor Yellow
-    
+
+    Write-Host "Searching shadow copies for: $SharePath..." -ForegroundColor Yellow
+
     try {
-        # Get volume from UNC path
-        $volume = $SharePath -replace '\\\\[^\\]+\\([^\\]+).*', '$1'
-        
-        # Get shadow copies
-        $shadowCopies = Get-WmiObject Win32_ShadowCopy | Where-Object { $_.VolumeName -like "*$volume*" }
-        
-        if (-not $shadowCopies) {
-            Write-Host "  No shadow copies found for this volume" -ForegroundColor Yellow
+        $localPath = Resolve-LocalSharePath -Path $SharePath
+        if (-not $localPath -or -not (Test-Path $localPath)) {
+            Write-Host "  Skipped: run this on the file server hosting '$SharePath' to search its shadow copies" -ForegroundColor Yellow
             return
         }
-        
-        Write-Host "  Found $($shadowCopies.Count) shadow copies" -ForegroundColor Cyan
-        
+        $localPath = (Resolve-Path $localPath).ProviderPath
+        $volumeRoot = [System.IO.Path]::GetPathRoot($localPath)   # e.g. D:\
+
+        $volume = Get-CimInstance -ClassName Win32_Volume | Where-Object { $_.Name -eq $volumeRoot }
+        if (-not $volume) {
+            Write-Host "  Could not resolve volume for $volumeRoot" -ForegroundColor Yellow
+            return
+        }
+
+        # Win32_ShadowCopy.VolumeName is the volume GUID path (\\?\Volume{...}\), so match on DeviceID
+        $shadowCopies = @(Get-CimInstance -ClassName Win32_ShadowCopy |
+            Where-Object { $_.VolumeName -eq $volume.DeviceID } |
+            Sort-Object InstallDate -Descending)
+
+        if ($shadowCopies.Count -eq 0) {
+            Write-Host "  No shadow copies found for volume $volumeRoot" -ForegroundColor Yellow
+            return
+        }
+
+        Write-Host "  Found $($shadowCopies.Count) shadow copies (checking newest 5)" -ForegroundColor Cyan
+        $relative = $localPath.Substring($volumeRoot.Length)
+        $before = $script:deletedFiles.Count
+
         foreach ($shadow in $shadowCopies | Select-Object -First 5) {
-            $shadowPath = "$($shadow.DeviceObject)\$($SharePath -replace '^\\\\[^\\]+\\[^\\]+\\', '')"
-            
+            # Get-ChildItem cannot browse \\?\GLOBALROOT\Device\... paths directly,
+            # so expose the snapshot through a temporary directory symlink.
+            $link = Join-Path $env:TEMP ("ShadowSearch_{0}" -f $shadow.ID.Trim('{}'))
+            cmd.exe /c "mklink /d `"$link`" `"$($shadow.DeviceObject)\`"" | Out-Null
+            if (-not (Test-Path $link)) {
+                Write-Host "  Could not mount snapshot $($shadow.ID) (are you elevated?)" -ForegroundColor Yellow
+                continue
+            }
+
             try {
-                $shadowFiles = Get-ChildItem -Path $shadowPath -Filter $Pattern -Recurse -ErrorAction SilentlyContinue
-                
+                $snapshotPath = Join-Path $link $relative
+                $shadowFiles = Get-ChildItem -Path $snapshotPath -Filter $Pattern -Recurse -ErrorAction SilentlyContinue
+
                 foreach ($file in $shadowFiles) {
-                    # Check if file exists in current location
-                    $currentPath = $file.FullName -replace [regex]::Escape($shadow.DeviceObject), ($SharePath -replace '\\[^\\]+$', '')
-                    
-                    if (-not (Test-Path $currentPath)) {
-                        $result = [PSCustomObject]@{
+                    $relToShare = $file.FullName.Substring($snapshotPath.Length).TrimStart('\')
+                    $currentPath = Join-Path $SharePath $relToShare
+
+                    if (-not (Test-Path $currentPath) -and ($script:deletedFiles.FullPath -notcontains $currentPath)) {
+                        $script:deletedFiles += [PSCustomObject]@{
                             Name = $file.Name
                             FullPath = $currentPath
                             Type = if ($file.PSIsContainer) { "Folder" } else { "File" }
@@ -268,19 +313,20 @@ function Search-ShadowCopies {
                             Status = "DELETED"
                             Owner = $null
                             Hash = $null
-                            RecoveryAction = "Available in shadow copy: $($shadow.InstallDate)"
+                            RecoveryAction = "Available in shadow copy from $($shadow.InstallDate)"
                         }
-                        
-                        $script:deletedFiles += $result
                     }
                 }
-            } catch {
-                # Shadow copy inaccessible, continue
+            }
+            finally {
+                # rmdir on a symlink removes only the link, never the snapshot contents
+                cmd.exe /c "rmdir `"$link`"" | Out-Null
             }
         }
-        
-        Write-Host "  Found $($deletedFiles.Count) deleted items" -ForegroundColor $(if ($deletedFiles.Count -gt 0) { "Red" } else { "Green" })
-        
+
+        $found = $script:deletedFiles.Count - $before
+        Write-Host "  Found $found deleted items" -ForegroundColor $(if ($found -gt 0) { "Red" } else { "Green" })
+
     } catch {
         Write-Host "  Error accessing shadow copies: $_" -ForegroundColor Red
     }
@@ -289,12 +335,12 @@ function Search-ShadowCopies {
 # Function to detect moved files via baseline comparison
 function Compare-WithBaseline {
     param([string]$BaselineCSV)
-    
+
     Write-Host "`nComparing with baseline to detect moved files..." -ForegroundColor Yellow
-    
+
     try {
         $baseline = Import-Csv -Path $BaselineCSV
-        
+
         foreach ($baselineItem in $baseline) {
             # Check if file still exists at original location
             if (-not (Test-Path $baselineItem.FullPath)) {
@@ -304,7 +350,7 @@ function Compare-WithBaseline {
                     $_.Hash -eq $baselineItem.Hash -and
                     $_.FullPath -ne $baselineItem.FullPath
                 } | Select-Object -First 1
-                
+
                 if ($possibleMatch) {
                     $movedItem = [PSCustomObject]@{
                         Name = $baselineItem.Name
@@ -314,14 +360,14 @@ function Compare-WithBaseline {
                         Status = "MOVED"
                         RecoveryAction = "Move back: Copy-Item '$($possibleMatch.FullPath)' -Destination '$($baselineItem.FullPath)'"
                     }
-                    
+
                     $script:movedFiles += $movedItem
                 }
             }
         }
-        
+
         Write-Host "  Found $($movedFiles.Count) moved items" -ForegroundColor $(if ($movedFiles.Count -gt 0) { "Yellow" } else { "Green" })
-        
+
     } catch {
         Write-Host "  Error reading baseline: $_" -ForegroundColor Red
     }
@@ -354,7 +400,7 @@ if ($deletedFiles.Count -gt 0) {
     Write-Host "`nDeleted Files Found: $($deletedFiles.Count)" -ForegroundColor Red
     Write-Host "These files can be recovered from shadow copies or backup:`n" -ForegroundColor Yellow
     $deletedFiles | Format-Table Name, FullPath, Modified, RecoveryAction -AutoSize
-    
+
     Write-Host "`nRECOVERY INSTRUCTIONS:" -ForegroundColor Cyan
     Write-Host "1. Right-click the parent folder in Windows Explorer" -ForegroundColor White
     Write-Host "2. Select 'Restore previous versions'" -ForegroundColor White
@@ -365,7 +411,7 @@ if ($deletedFiles.Count -gt 0) {
 if ($movedFiles.Count -gt 0) {
     Write-Host "`nMoved Files Detected: $($movedFiles.Count)" -ForegroundColor Yellow
     $movedFiles | Format-Table Name, OriginalPath, NewPath, DetectionMethod -AutoSize
-    
+
     Write-Host "`nTo restore files to original locations, run the commands in RecoveryAction column" -ForegroundColor Cyan
 }
 
@@ -377,16 +423,16 @@ if ($searchResults.Count -eq 0 -and $deletedFiles.Count -eq 0 -and $movedFiles.C
 if ($ExportPath) {
     try {
         $allResults = $searchResults + $deletedFiles
-        
+
         $allResults | Export-Csv -Path $ExportPath -NoTypeInformation -Force
         Write-Host "`nResults exported to: $ExportPath" -ForegroundColor Green
-        
+
         if ($movedFiles.Count -gt 0) {
             $movedExportPath = $ExportPath -replace '\.csv$', '_Moved.csv'
             $movedFiles | Export-Csv -Path $movedExportPath -NoTypeInformation -Force
             Write-Host "Moved files exported to: $movedExportPath" -ForegroundColor Green
         }
-        
+
     } catch {
         Write-Host "Error exporting results: $_" -ForegroundColor Red
     }

@@ -39,7 +39,8 @@ db_backup_retention_period = 7               # 7 days retention
 cache_node_type = "cache.r5.large"
 
 # SSL Certificate
-ssl_certificate_arn = "arn:aws:acm:us-east-1:ACCOUNT_ID:certificate/CERT_ID"
+ssl_certificate_arn    = "arn:aws:acm:us-east-1:ACCOUNT_ID:certificate/CERT_ID"
+alb_origin_domain_name = "origin.shop.example.com" # CNAME/alias to the ALB, on the cert above
 
 # Network CIDR Blocks
 vpc_cidr                = "10.0.0.0/16"

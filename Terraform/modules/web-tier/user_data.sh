@@ -5,15 +5,16 @@
 # Installs web application and dependencies
 ################################################
 
-# Update system
-yum update -y
+# Amazon Linux 2023 (dnf). AL2 / yum reached end of life on 2026-06-30.
+dnf update -y
 
-# Install Apache and PHP
-yum install -y httpd php php-mysqlnd php-redis
+# Apache + PHP 8 (php-fpm is wired into httpd by the AL2023 packages).
+# The Redis PHP extension is not in the AL2023 repos - build it with
+# "pecl install redis" (needs php-devel, php-pear, gcc) in your AMI if sessions use Redis.
+dnf install -y httpd php php-fpm php-mysqlnd
 
-# Install CloudWatch agent
-wget https://s3.amazonaws.com/amazoncloudwatch-agent/amazon_linux/amd64/latest/amazon-cloudwatch-agent.rpm
-rpm -U ./amazon-cloudwatch-agent.rpm
+# CloudWatch agent is packaged in the AL2023 repos
+dnf install -y amazon-cloudwatch-agent
 
 # Configure application
 cat > /var/www/html/health <<EOF

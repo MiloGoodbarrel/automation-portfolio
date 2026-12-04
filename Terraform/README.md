@@ -68,7 +68,7 @@ Designed and deployed cloud infrastructure for a major Black Friday sales event 
 ### Web Tier (`modules/web-tier/`)
 - **Application Load Balancer**: HTTPS (TLS 1.2), health checks, sticky sessions
 - **Auto Scaling Group**: 4-50 instances, target tracking + step scaling
-- **EC2 Instances**: Amazon Linux 2, Apache/PHP, CloudWatch agent
+- **EC2 Instances**: Amazon Linux 2023, Apache/PHP 8, CloudWatch agent
 - **IAM Roles**: SSM access, CloudWatch logs, S3 static assets
 - **Health Checks**: `/health` endpoint, 30s interval
 
@@ -112,7 +112,7 @@ Designed and deployed cloud infrastructure for a major Black Friday sales event 
 ### Prerequisites
 ```bash
 # Install Terraform
-terraform version  # Requires 0.12+
+terraform version  # Requires 1.5+ (AWS provider ~> 5.0)
 
 # Configure AWS credentials
 aws configure

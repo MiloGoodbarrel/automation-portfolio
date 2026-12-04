@@ -1,4 +1,4 @@
-<#
+﻿<#
 Copyright (c) 2018-2026 Luis Ramirez. All rights reserved.
 GitHub: https://github.com/MiloGoodbarrel/automation-portfolio
 
@@ -21,7 +21,7 @@ Requires Microsoft.Graph module with Group.Read.All.
 
 Author: Luis Ramirez
 #>
-#Requires -Modules Microsoft.Graph
+#Requires -Modules Microsoft.Graph.Authentication, Microsoft.Graph.Groups
 
 [CmdletBinding()]
 param(
@@ -36,7 +36,10 @@ if ($Connect) {
 $teams = Get-MgGroup -All -Filter "resourceProvisioningOptions/Any(x:x eq 'Team')" -Property Id,DisplayName
 
 $teams | ForEach-Object {
-    $owners = Get-MgGroupOwner -GroupId $_.Id -All | Select-Object -ExpandProperty UserPrincipalName
+    # Owners come back as directoryObjects; the UPN lives in AdditionalProperties
+    $owners = Get-MgGroupOwner -GroupId $_.Id -All |
+        ForEach-Object { $_.AdditionalProperties['userPrincipalName'] } |
+        Where-Object { $_ }
     $members = Get-MgGroupMember -GroupId $_.Id -All
 
     [pscustomobject]@{

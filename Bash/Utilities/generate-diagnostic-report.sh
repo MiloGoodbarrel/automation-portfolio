@@ -3,9 +3,9 @@
 ################################################
 # Author: Luis Ramirez                         #
 # Created: 3-18-2020                           #
-# Updated: 1-23-2026                           #
+# Updated: 12-4-2026                           #
 ################################################
-# 
+#
 # NAME
 #   generate-diagnostic-report.sh
 #
@@ -15,63 +15,92 @@
 #   Runs sysdiagnose and attaches output to email template
 #
 # USAGE
-#   ./generate-diagnostic-report.sh
+#   Jamf Self Service policy (runs as root). Parameter 4: support email address.
 #
 # NOTES
-#   - Requires mail client (Apple Mail or Outlook)
-#   - Creates diagnostic in /var/tmp
-#   - Prompts user for issue details in email template
-#   - Update support email address before deployment
+#   - sysdiagnose runs non-interactively (-u) and is copied to the user's Desktop
+#     so the user's mail client can read and attach it
+#   - Default mail app is read from the LaunchServices "secure" plist (macOS 10.11+);
+#     when no mailto handler is set, macOS uses Apple Mail
+#   - Falls back to a plain dialog telling the user where the file is
 #
 
-LOGGEDIN=`who | grep console | awk '{print $1}'`
-DEFAULTMAIL=`defaults read /Users/$LOGGEDIN/Library/Preferences/com.apple.LaunchServices.plist | perl -e 'while(<>) {push @lines, $_; m~mailto~ and last} $_ = $lines[-2]; s~[^\"]+\"~~;s~\";~~;print'`
-COMPUTER=`hostname`
-FILE=`ls -ltr /var/tmp | tail -1 | awk '{print $10}'`
-BOOTDISK=`diskutil info / | grep "Volume Name" | cut -c 30-50`
-CD="/Path/to/CocoaDialog.app/Contents/MacOS/CocoaDialog"
+SUPPORT_EMAIL="${4:-support@yourcompany.com}"
 
+user=$(stat -f "%Su" /dev/console)
+uid=$(id -u "$user")
+user_home=$(dscl . -read "/Users/$user" NFSHomeDirectory | awk '{print $2}')
+computer=$(scutil --get ComputerName 2>/dev/null || hostname)
+archive_name="sysdiagnose_$(date +%Y%m%d_%H%M%S)_${computer// /_}"
 
-expect <<- DONE
-	set timeout -1
-	spawn sysdiagnose
-	# Look for  prompt
-	expect "*?ontinue*"
-	# send blank line (\r) to make sure we get back to gui
-	send -- "\r"
-	expect eof
-DONE
+as_user() { launchctl asuser "$uid" sudo -u "$user" "$@"; }
 
+# ---- Run sysdiagnose (no UI, fixed output name) ----
+echo "Running sysdiagnose (this takes a few minutes)..."
+sysdiagnose -u -f /var/tmp -A "$archive_name" >/dev/null 2>&1
+diag_file=$(ls -t /var/tmp/"${archive_name}"*.tar.gz 2>/dev/null | head -1)
 
-if [ "$DEFAULTMAIL" == "com.apple.mail" ];
-then
+if [ -z "$diag_file" ]; then
+    echo "ERROR: sysdiagnose did not produce an archive"
+    as_user osascript -e 'display dialog "The diagnostic report could not be generated. Please contact IT." buttons {"OK"} default button 1 with icon stop'
+    exit 1
+fi
 
-echo "tell application \"Mail\"
-	set theContent to (\"Included are System Diagnostic logs from the computer ${COMPUTER}. \\r \\r Please include any details about what was going on on your machine that caused you to send us this information. \\r \\r Affected Application: \\r Is the problem reproducable: \\r Steps to reproduce: \\r Expected Results: \\r Actual Results: \\r \\r \")
-	set theEmail to make new outgoing message with properties {visible:true, subject:\"System Diagnostic Logs from ${COMPUTER}\", content:theContent}
-		tell theEmail
-				make new recipient at end of to recipients with properties {address:\"support@yourcompany.com\"}
-				make new attachment with properties {file name:\"$BOOTDISK:var:tmp:$FILE\" as alias} at after last paragraph            
-		end tell
-end tell" | osascript
+# Root-owned 0600 archive in /var/tmp is unreadable by the user's mail client
+user_copy="$user_home/Desktop/$(basename "$diag_file")"
+cp "$diag_file" "$user_copy" && chown "$user" "$user_copy"
+echo "Diagnostic saved to $user_copy"
 
-elif [ "$DEFAULTMAIL" == "com.microsoft.outlook" ];
-then
+# ---- Default mail client (mailto handler) ----
+ls_plist="$user_home/Library/Preferences/com.apple.LaunchServices/com.apple.launchservices.secure.plist"
+default_mail=$(plutil -convert xml1 -o - "$ls_plist" 2>/dev/null | awk '
+    /<dict>/   { buf = "" }
+    { buf = buf $0 "\n" }
+    /<\/dict>/ {
+        if (buf ~ /<string>mailto<\/string>/) {
+            last = ""
+            while (match(buf, /LSHandlerRoleAll<\/key>[[:space:]]*<string>[^<]+/)) {
+                s = substr(buf, RSTART, RLENGTH); sub(/.*<string>/, "", s); last = s
+                buf = substr(buf, RSTART + RLENGTH)
+            }
+            if (last != "" && last != "-") { print last; exit }
+        }
+    }')
+default_mail=$(echo "${default_mail:-com.apple.mail}" | tr '[:upper:]' '[:lower:]')
+echo "Default mail client: $default_mail"
 
-echo "tell application \"Microsoft Outlook\"
-	set theContent to (\"Included are System Diagnostic logs from the computer ${COMPUTER}. <br><br> Please include any details about what was going on on your machine that caused you to send us this information. <br><br> Affected Application: <br> Is the problem reproducable: <br> Steps to reproduce: <br> Expected Results: <br> Actual Results: <br><br> \")
-	set theAttachment to file \"$BOOTDISK:var:tmp:$FILE\" as alias
-		set newMessage to make new outgoing message with properties {subject:\"System Diagnostic Logs from ${COMPUTER}\", content:theContent}
-		make new recipient at newMessage with properties {email address:{name:\"support\", address:\"support@yourcompany.com\"}}
-		make new attachment at newMessage with properties {file:\"$BOOTDISK:var:tmp:$FILE\" as alias}
-		open newMessage
-end tell" | osascript
+subject="System Diagnostic Logs from ${computer}"
 
-else
-$CD ok-msgbox --text "No Acceptable Mail Client Found" \
---informative-text "It appears that neither Apple Mail or Microsoft Outlook are being used as your default mail applications. If you wish to send the diagnostic report to support please send the resulting file to support@yourcompany.com" \
---no-newline --float
-logger "No suitable mail client found"
+case "$default_mail" in
+    com.apple.mail)
+        as_user osascript <<EOF
+tell application "Mail"
+    set theContent to "Included are System Diagnostic logs from the computer ${computer}." & return & return & "Please describe what was happening when the problem occurred." & return & return & "Affected Application:" & return & "Is the problem reproducible:" & return & "Steps to reproduce:" & return & "Expected Results:" & return & "Actual Results:" & return
+    set theEmail to make new outgoing message with properties {visible:true, subject:"${subject}", content:theContent}
+    tell theEmail
+        make new to recipient at end of to recipients with properties {address:"${SUPPORT_EMAIL}"}
+        make new attachment with properties {file name:(POSIX file "${user_copy}" as alias)} at after last paragraph
+    end tell
+    activate
+end tell
+EOF
+        ;;
+    com.microsoft.outlook)
+        as_user osascript <<EOF
+tell application "Microsoft Outlook"
+    set theContent to "Included are System Diagnostic logs from the computer ${computer}.<br><br>Please describe what was happening when the problem occurred.<br><br>Affected Application:<br>Is the problem reproducible:<br>Steps to reproduce:<br>Expected Results:<br>Actual Results:<br>"
+    set newMessage to make new outgoing message with properties {subject:"${subject}", content:theContent}
+    make new recipient at newMessage with properties {email address:{name:"Support", address:"${SUPPORT_EMAIL}"}}
+    make new attachment at newMessage with properties {file:(POSIX file "${user_copy}" as alias)}
+    open newMessage
+    activate
+end tell
+EOF
+        ;;
+    *)
+        as_user osascript -e "display dialog \"Your diagnostic report was saved to your Desktop:\\n\\n$(basename "$user_copy")\\n\\nPlease email it to ${SUPPORT_EMAIL}.\" buttons {\"OK\"} default button 1 with title \"Diagnostic Report\""
+        logger "generate-diagnostic-report: no supported mail client ($default_mail)"
+        ;;
+esac
 
 exit 0
-fi

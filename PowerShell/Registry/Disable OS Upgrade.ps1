@@ -1,91 +1,76 @@
-################################################
+﻿################################################
 # Author: Luis Ramirez                         #
-# Updated 6-18-2020                            #
+# Updated 12-4-2026                            #
 #                                              #
 # Modified from Workplace Join By Kyle Pearson #
 ################################################
-# Details...                                   #
-################################################
-###################################################################################
-# This script checks for the existence of a Registry DWord. Then Checks the value #
-# If it exists it checks the value and sets it to 1 if necessary.                 #
-# If it des not exist then it creates the Dword and sets the value to 1           #
-###################################################################################
+<#
+.SYNOPSIS
+    Pins Windows to its current feature release (blocks OS upgrades) while still
+    allowing monthly security and quality updates.
 
+.DESCRIPTION
+    Earlier versions of this script set NoAutoUpdate=1, which disables ALL automatic
+    updates (including security patches) - and wrote it to the wrong key, so it had no
+    effect anyway. GWX (the Windows 7/8 "Get Windows 10" prompt) is obsolete.
 
-# Variables for registry key, subkeys, Value Types and Values defining the settings to be toggled
-$Key_1 = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
-$Dword_1 = 'NoAutoUpdate'
-$Value_1 = '1'
+    This version uses the supported Windows Update for Business policy:
+        HKLM\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate
+            TargetReleaseVersion     (DWORD)  = 1
+            ProductVersion           (String) = "Windows 10" | "Windows 11"
+            TargetReleaseVersionInfo (String) = e.g. "24H2"
+    Prefer configuring this through Group Policy / Intune where available.
 
-$Key_2= 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Gwx'
-$Dword_2 = 'DisableGwx'
-$Value_2 = '1'
+.PARAMETER ProductVersion
+    "Windows 10" or "Windows 11". Defaults to the running OS.
 
+.PARAMETER TargetRelease
+    Feature release to stay on (e.g. "24H2"). Defaults to the running release.
 
-#Function to create the registry key to disable windows updates.
-function Set-RegistryDword {
-    param(
-        [string]$RegistryKey,
-        [string]$RegistryDword,
-        [string]$DwordValue
-    )
-    
-    if ((Get-ItemProperty $RegistryKey -ErrorAction Ignore).PSObject.Properties.Name -contains $RegistryDword) {
-        # Registry value exists - check if it has correct value
-        if ((Get-ItemProperty -LiteralPath $RegistryKey).$RegistryDword -eq $DwordValue) {
-            Write-Verbose "Registry value $RegistryDword is already set correctly"
-            return
-        }
-        else {
-            # Update the value
-            Set-ItemProperty -LiteralPath $RegistryKey -Name $RegistryDword -Value $DwordValue -Verbose:$VerbosePreference
-        }
-    }
-    else {
-        # Registry value does not exist
-        if (Test-Path -LiteralPath $RegistryKey -ErrorAction Ignore) {
-            # Key exists, create the value
-            New-ItemProperty -LiteralPath $RegistryKey -Name $RegistryDword -PropertyType DWORD -Value $DwordValue -Verbose:$VerbosePreference | Out-Null
-        }
-        else {
-            # Key doesn't exist, create it and the value
-            New-Item -Path $RegistryKey -Force | Out-Null
-            New-ItemProperty -LiteralPath $RegistryKey -Name $RegistryDword -PropertyType DWORD -Value $DwordValue -Verbose:$VerbosePreference | Out-Null
-        }
-    }
-    exit
-    }
+.EXAMPLE
+    & '.\Disable OS Upgrade.ps1'
+    Pin this machine to the Windows version and release it is running now.
 
-  
-#Function to create the registry key to disable Get Windows 10 updates.  
-function HKLMDisableGwx($registryKey, $registryDword, $dwordValue) {  
-    if ((Get-ItemProperty $registryKey -EA Ignore).PSObject.Properties.Name -contains $registryDword) # Check if the Registry Value Exists
-    {# Run this Code If it exists
-        if ((Get-ItemProperty -LiteralPath $registryKey).$registryDword -eq '$dwordValue') # Test if the Dword exists and the Value is 1
-            {
-            exit # The Value is Correct exit the script
-            }
-        else
-            {
-            Set-ItemProperty -LiteralPath $registryKey -Name $registryDword -Value $Value_2 # -Verbose # The Value is not correct, set it to 1
-            }
+.EXAMPLE
+    & '.\Disable OS Upgrade.ps1' -ProductVersion "Windows 11" -TargetRelease "24H2"
+
+.NOTES
+    Author: Luis Ramirez
+    Must run elevated.
+#>
+[CmdletBinding(SupportsShouldProcess = $true)]
+param(
+    [ValidateSet("Windows 10", "Windows 11")]
+    [string]$ProductVersion,
+
+    [ValidatePattern('^\d{2}H\d$')]
+    [string]$TargetRelease
+)
+
+$ntKey = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion'
+if (-not $ProductVersion) {
+    $ProductVersion = if ([int]$ntKey.CurrentBuild -ge 22000) { "Windows 11" } else { "Windows 10" }
+}
+if (-not $TargetRelease) {
+    $TargetRelease = $ntKey.DisplayVersion
+}
+if (-not $TargetRelease) {
+    Write-Error "Could not determine the current feature release; pass -TargetRelease (e.g. 24H2)."
+    exit 1
+}
+
+$key = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate'
+
+if ($PSCmdlet.ShouldProcess($key, "Pin to $ProductVersion $TargetRelease")) {
+    if (-not (Test-Path $key)) {
+        New-Item -Path $key -Force | Out-Null
     }
-    else # Run this Code if it does not exist
-    {
-    if (Test-Path -LiteralPath $registryKey -EA Ignore) #Tests if the registry Key exists
-        {
-        New-ItemProperty -LiteralPath $registryKey -Name $registryDword -PropertyType DWORD -Value $Value_2 # -Verbose # Create the Dword and set the value as 1
-        exit
-        }
-    else
-    {
-    New-Item -Path $registryKey # Create the WindowsUpdate Key
-    New-ItemProperty -LiteralPath $registryKey -Name $registryDword -PropertyType DWORD -Value $Value_2 # -Verbose # Create the Dword and set the value as 1
-    }
-    exit
-    }
-  }   
-  
-HKLMNoAutoUpdate $Key_1 $Dword_1 $Value_1
-HKLMDisableGwx $Key_2 $Dword_2 $Value_2
+    New-ItemProperty -Path $key -Name TargetReleaseVersion -PropertyType DWord -Value 1 -Force | Out-Null
+    New-ItemProperty -Path $key -Name ProductVersion -PropertyType String -Value $ProductVersion -Force | Out-Null
+    New-ItemProperty -Path $key -Name TargetReleaseVersionInfo -PropertyType String -Value $TargetRelease -Force | Out-Null
+
+    # Clean up the value earlier versions of this script wrote (it never belonged here)
+    Remove-ItemProperty -Path $key -Name NoAutoUpdate -ErrorAction SilentlyContinue
+
+    Write-Host "Feature upgrades blocked: pinned to $ProductVersion $TargetRelease (security updates still apply)" -ForegroundColor Green
+}

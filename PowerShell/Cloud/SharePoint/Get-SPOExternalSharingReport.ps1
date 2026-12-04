@@ -1,4 +1,4 @@
-<#
+﻿<#
 Copyright (c) 2018-2026 Luis Ramirez. All rights reserved.
 GitHub: https://github.com/MiloGoodbarrel/automation-portfolio
 
@@ -39,7 +39,7 @@ if ($Connect) {
     Connect-SPOService -Url $AdminUrl
 }
 
-Get-SPOSite -Limit All | Select-Object \
+Get-SPOSite -Limit All | Select-Object `
     Url,
     Title,
     Template,

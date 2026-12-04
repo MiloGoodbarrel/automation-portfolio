@@ -5,7 +5,7 @@
 # Created: 6-10-2020                           #
 # Updated: 1-23-2026                           #
 ################################################
-# 
+#
 # NAME
 #   update-keychain-password.sh
 #
@@ -31,7 +31,7 @@ loggedInUID=$(id -u "$username")
 renamed=""
 
 for n in {1..9} ; do
-	long="Users/$username/Library/Keychains/login_renamed_$n.keychain-db"
+	long="/Users/$username/Library/Keychains/login_renamed_$n.keychain-db"
 	short="login_renamed_$n.keychain-db"
 	echo "$long"
 	if [[ ! -f $long ]] ; then
@@ -58,20 +58,25 @@ fi
 ## Prompt use for current password
 
 
-currentPass=$(#!/usr/bin/env 
-END
+currentPass=$(/usr/bin/osascript<<END
 tell application "System Events"
 activate
 set the answer to text returned of (display dialog "Please enter your Current account Password:" default answer "" with hidden answer buttons {"Continue"} default button 1)
 end tell
-END)
+END
+)
 
 previousPass=$(/usr/bin/osascript<<END
 tell application "System Events"
 activate
 set the answer to text returned of (display dialog "Please enter your Previous account Password:" default answer "" with hidden answer buttons {"Continue"} default button 1)
 end tell
-END)
+END
+)
+
+# Hand passwords to expect via the environment. Interpolating them into the expect
+# script broke on spaces/quotes/brackets and allowed Tcl injection.
+export PREV_PASS="$previousPass" CUR_PASS="$currentPass"
 
 ## Open the keychain to load it into keychain access
 open "$renamed" &
@@ -85,7 +90,7 @@ sleep 2
 unlock_result=`expect -c "
 spawn /bin/launchctl asuser $loggedInUID sudo -iu $username security unlock-keychain $short_renamed
 expect \"password to unlock $renamed\"
-send ${previousPass}\r
+send -- \$env(PREV_PASS)\r
 expect"`
 
 if [[ "$unlock_result" == *"The user name or passphrase you entered is not correct."* ]] ; then
@@ -102,11 +107,11 @@ fi
 expect -c "
 spawn /bin/launchctl asuser $loggedInUID sudo -iu $username security set-keychain-password $short_renamed
 expect \"Old Password:\"
-send ${previousPass}\r
+send -- \$env(PREV_PASS)\r
 expect \"New Password:\"
-send ${currentPass}\r
+send -- \$env(CUR_PASS)\r
 expect \"Retype New Password:\"
-send ${currentPass}\r
+send -- \$env(CUR_PASS)\r
 expect"
 
 ## Make a keychain archive on the users desktop
@@ -127,7 +132,7 @@ mv $renamed /Users/$username/Library/Keychains/login.keychain-db
 expect -c "
 spawn /bin/launchctl asuser $loggedInUID sudo -iu $username security unlock-keychain login.keychain-db
 expect \"password to unlock $renamed\"
-send ${currentPass}\r
+send -- \$env(CUR_PASS)\r
 expect"
 
 ## set that keychain to the default keychain

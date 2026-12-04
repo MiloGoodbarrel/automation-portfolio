@@ -3,50 +3,68 @@
 ################################################
 # Author: Luis Ramirez                         #
 # Created: 2-20-2020                           #
-# Updated: 1-23-2026                           #
+# Updated: 12-4-2026                           #
 ################################################
 #
 # NAME
 #   grant-admin-access.sh
 #
 # DESCRIPTION
-#   Grants temporary admin access rights to user making request,
-#   based on IT Administrator's judgement. All transactions are
-#   logged in the console and JAMF.
+#   Service Desk counterpart to request-temp-admin-access.sh (macOS) and
+#   Request-AdminAccessVerification.ps1 (Windows). Given the computer name and the
+#   code shown on the user's screen, prints the response code that grants access.
 #
 # USAGE
-#   Deploy via JAMF policy for help desk use
+#   ./grant-admin-access.sh                       # prompts for computer + code
+#   ./grant-admin-access.sh --device-key HOST     # print HOST's device key for MDM deployment
 #
-# NOTES
-#   - Prompts for username and passcode
-#   - Generates algorithmic password
-#   - Logs all access grants/denials
+# SECRETS
+#   The master secret is read from the login keychain (generic password, service
+#   "TempAdminMaster"), or prompted for with hidden input. It is never a CLI argument.
+#     security add-generic-password -s TempAdminMaster -a tempadmin -w   # one-time setup
+#
+#   device_key = HMAC-SHA256(master, lowercase(computer name))   (hex)
+#   response   = first 8 digits of HMAC-SHA256(device_key, "<code>|<UTC yyyymmdd>")
 #
 
-# Prompt for the username of requester
-remoteUser="$(osascript -e 'Tell application "System Events" to display dialog "Enter the username of Access requester" default answer ""' -e 'text returned of result' 2>/dev/null)"
+LOG_DIR="$HOME/Library/Logs/TempAdmin"
+mkdir -p "$LOG_DIR"
+LOG_FILE="$LOG_DIR/grantAccess.log"
 
-# Prompt for the number given by User
-Numbers="$(osascript -e 'Tell application "System Events" to display dialog "Enter the Passcode given by the User" default answer ""' -e 'text returned of result' 2>/dev/null)"
+master=$(security find-generic-password -s TempAdminMaster -w 2>/dev/null)
+if [ -z "$master" ]; then
+    read -r -s -p "Master secret: " master
+    echo
+fi
+[ -z "$master" ] && { echo "No master secret available"; exit 1; }
 
-# Generate the password by using $Numbers x Random Algorithm
-Password=$(expr $Numbers \* 10)
-Password2=$(expr $Password + 25)
-Password3=$(expr $Password2 / 4)
+hmac_hex() {   # hmac_hex <key> <message>  (via environment, not argv)
+    HMAC_KEY="$1" HMAC_MSG="$2" perl -MDigest::SHA=hmac_sha256_hex -e 'print hmac_sha256_hex($ENV{HMAC_MSG}, $ENV{HMAC_KEY});'
+}
 
-# Build log files in /var/logs/tempAdmin
-mkdir -p /var/log/tempAdmin
-mkdir -p /var/tempAdmin
-TIME=$(date "+%A %Y-%m-%d %H:%M:%S.%s%z")
-USERNAME="$(stat -f "%Su" /dev/console)"
+device_key_for() {
+    hmac_hex "$master" "$(echo "$1" | tr '[:upper:]' '[:lower:]')"
+}
 
-# Display the password
-if [ -n "$Numbers" ]; then
-    osascript -e 'tell application "System Events" to display dialog "Please give this password '"$Password3"' to user '"$remoteUser"' " buttons {"Acknowledge"} default button 1'
-    echo "$TIME: Admin access granted to $remoteUser by $USERNAME" >> /var/log/tempAdmin/grantAccess.log
-    exit 0
-else
-    osascript -e 'tell application "System Events" to display dialog "No input" buttons {"Acknowledge"} default button 1'
-    echo "$TIME: Admin access request for $remoteUser rejected by $USERNAME" >> /var/log/tempAdmin/grantAccess.log
+if [ "$1" = "--device-key" ] && [ -n "$2" ]; then
+    device_key_for "$2"
+    echo
     exit 0
 fi
+
+read -r -p "Computer name shown on the user's screen: " host
+read -r -p "Verification code: " code
+code=$(echo "$code" | tr -cd '0-9')
+if [ -z "$host" ] || [ -z "$code" ]; then
+    echo "Computer name and code are required"
+    exit 1
+fi
+
+device_key=$(device_key_for "$host")
+h=$(hmac_hex "$device_key" "$code|$(date -u +%Y%m%d)")
+response=$(printf '%08d' $(( 16#${h:0:12} % 100000000 )))
+
+echo
+echo "Response code for $host: $response"
+echo "$(date '+%Y-%m-%d %H:%M:%S') Response issued for $host (code $code) by $(whoami)" >> "$LOG_FILE"
+exit 0

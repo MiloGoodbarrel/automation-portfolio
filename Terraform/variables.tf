@@ -148,6 +148,11 @@ variable "cache_node_type" {
 }
 
 # SSL Configuration
+variable "alb_origin_domain_name" {
+  description = "Hostname CloudFront uses to reach the ALB (e.g. origin.shop.example.com). Must be a DNS alias/CNAME to the ALB and be covered by ssl_certificate_arn."
+  type        = string
+}
+
 variable "ssl_certificate_arn" {
   description = "ARN of SSL certificate for HTTPS"
   type        = string

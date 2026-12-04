@@ -3,63 +3,57 @@
 ################################################
 # Author: Luis Ramirez                         #
 # Created: 7-22-2019                           #
-# Updated: 1-23-2026                           #
+# Updated: 12-4-2026                           #
 ################################################
-# 
+#
 # NAME
 #   encrypt-script-parameters.sh
 #
 # DESCRIPTION
-#   Encrypts script parameters using OpenSSL for secure credential passing
-#   Provides functions to generate and decrypt encrypted strings
-#   Used with JAMF Pro to secure passwords in script parameters
+#   Obfuscates Jamf Pro script parameters with OpenSSL so secrets are not stored in
+#   clear text in the JSS policy. Provides functions to generate and decrypt strings.
 #
 # USAGE
-#   Source functions in your script:
-#   GenerateEncryptedString "MyPassword"  # Run locally to get encrypted value
-#   DecryptString "EncryptedValue" "Salt" "Passphrase"  # In deployed script
+#   Generate (run locally, never in a deployed script):
+#     ./encrypt-script-parameters.sh              # prompts for the secret (hidden input)
+#   Decrypt (copy DecryptString into the deployed script):
+#     DecryptString "EncryptedValue" "Salt" "Passphrase"
 #
-# NOTES
-#   - DO NOT include GenerateEncryptedString() in production scripts
-#   - Store Salt and Passphrase securely in your script
-#   - Additional security layer for JSS parameter passing
+# SECURITY NOTES
+#   - This is OBFUSCATION, not strong protection: the salt and passphrase live in the
+#     deployed script, so anyone who can read the script and the policy can decrypt.
+#     Prefer a secrets manager or Jamf's built-in credential features where possible.
+#   - Never put real secrets on the command line or in this file (shell history, ps,
+#     and git all retain them). Input is read with a hidden prompt instead.
+#   - "-md sha256" is set explicitly so LibreSSL (macOS) and OpenSSL derive the same
+#     key; both functions must use the same digest.
 #
 
-# Use GenerateEncryptedString() locally - DO NOT include in the script!
-# The 'Encrypted String' will become a parameter for the script in the JSS
-# The unique 'Salt' and 'Passphrase' values will be present in your script
-function GenerateEncryptedString() {
-    # Usage ~$ GenerateEncryptedString "String"
+# Run locally only - DO NOT include in deployed scripts
+GenerateEncryptedString() {
     local STRING="${1}"
-    local SALT=$(openssl rand -hex 8)
-    local K=$(openssl rand -hex 12)
-    local ENCRYPTED=$(echo "${STRING}" | openssl enc -aes256 -a -A -S "${SALT}" -k "${K}")
+    local SALT K ENCRYPTED
+    SALT=$(openssl rand -hex 8)
+    K=$(openssl rand -hex 12)
+    ENCRYPTED=$(printf '%s' "${STRING}" | openssl enc -aes256 -md sha256 -a -A -S "${SALT}" -k "${K}")
     echo "Encrypted String: ${ENCRYPTED}"
     echo "Salt: ${SALT} | Passphrase: ${K}"
 }
 
-# Include DecryptString() with your script to decrypt the password sent by the JSS
-# The 'Salt' and 'Passphrase' values would be present in the script
-function DecryptString() {
-    # Usage: ~$ DecryptString "Encrypted String" "Salt" "Passphrase"
-    echo "${1}" | /usr/bin/openssl enc -aes256 -d -a -A -S "${2}" -k "${3}"
+# Include in the deployed script to decrypt the value passed by the JSS
+DecryptString() {
+    # Usage: DecryptString "Encrypted String" "Salt" "Passphrase"
+    printf '%s\n' "${1}" | /usr/bin/openssl enc -aes256 -md sha256 -d -a -A -S "${2}" -k "${3}"
 }
 
-# Alternative format for DecryptString function
-#function DecryptString() {
-    # Usage: ~$ DecryptString "Encrypted String"
-#    local SALT=""
-#    local K=""
-#    echo "${1}" | /usr/bin/openssl enc -aes256 -d -a -A -S "$SALT" -k "$K"
-#}
-
-
-echo "New Password"
-GenerateEncryptedString "P01\$0n3d@ppl3@nt1d0t3"
-echo " "
-echo "Old Password"
-GenerateEncryptedString "S@lm0n!"
-
-
-
-
+# When executed directly (not sourced), prompt for the value to encrypt
+if [ "${BASH_SOURCE[0]}" = "$0" ]; then
+    read -r -s -p "Value to encrypt: " secret_value
+    echo
+    if [ -z "$secret_value" ]; then
+        echo "Nothing entered - exiting"
+        exit 1
+    fi
+    GenerateEncryptedString "$secret_value"
+    unset secret_value
+fi

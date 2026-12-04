@@ -1,4 +1,4 @@
-################################################
+﻿################################################
 # Author: Luis Ramirez                         #
 # Created: 10-22-2020                          #
 # Updated: 1-23-2026                           #
@@ -9,23 +9,25 @@
 
 .DESCRIPTION
     Tests backup recoverability by performing actual restore operations.
-    
+
     Critical Concept: Untested backups are not backups - they're assumptions.
-    
+
     Features:
     - Mounts backup volumes to test restore
-    - Validates file integrity (checksums)
+    - Validates extracted files against the archive index (size) and, with
+      -SourcePath, against the live source files (SHA256)
+    - Mounts VHD/VHDX backups READ-ONLY so the backup itself is never modified
     - Tests random file restoration
     - Checks backup age and gaps
     - Sends validation reports
     - Alerts on backup failures
-    
+
     Best Practices:
     - Run weekly on subset of backups
     - Test different backup types (Full, Incremental, Differential)
     - Validate critical system state backups
     - Document restore times for RTO planning
-    
+
 .PARAMETER BackupPath
     Path to backup repository
 
@@ -44,14 +46,19 @@
 .PARAMETER BackupType
     Type of backup to test (File, VM, SystemState, SQLDatabase)
 
+.PARAMETER SourcePath
+    Optional path to the data that was backed up. When supplied, sampled restored files
+    are hashed (SHA256) and compared with the current source file. Files that changed
+    after the backup was taken are reported, not failed.
+
 .EXAMPLE
     .\Test-BackupIntegrity.ps1 -BackupPath "\\BackupServer\Backups\FileServers" -EmailTo "admin@company.com"
-    
+
     Test file server backups and email report.
 
 .EXAMPLE
     .\Test-BackupIntegrity.ps1 -BackupPath "\\BackupServer\Backups\SQL" -BackupType SQLDatabase
-    
+
     Test SQL database backups.
 
 .NOTES
@@ -60,7 +67,7 @@
     - Isolated test environment
     - Sufficient disk space for restore tests
     - Database tools for SQL testing (if applicable)
-    
+
     Business Value:
     - Ensures backups are actually recoverable
     - Identifies corruption before disaster strikes
@@ -92,7 +99,10 @@ param(
     [string]$BackupType = "File",
 
     [Parameter(Mandatory = $false)]
-    [int]$MaxBackupAgeHours = 48
+    [int]$MaxBackupAgeHours = 48,
+
+    [Parameter(Mandatory = $false)]
+    [string]$SourcePath
 )
 
 #region Helper Functions
@@ -103,7 +113,7 @@ function Write-ValidationLog {
         [ValidateSet("Info", "Warning", "Error", "Success")]
         [string]$Level = "Info"
     )
-    
+
     $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
     $color = switch ($Level) {
         "Success" { "Green" }
@@ -111,7 +121,7 @@ function Write-ValidationLog {
         "Error" { "Red" }
         default { "White" }
     }
-    
+
     Write-Host "[$timestamp] [$Level] $Message" -ForegroundColor $color
 }
 
@@ -120,14 +130,14 @@ function Test-FileChecksum {
         [string]$OriginalPath,
         [string]$RestoredPath
     )
-    
+
     if (-not (Test-Path $OriginalPath)) {
         return $null  # Original file no longer exists
     }
-    
+
     $originalHash = (Get-FileHash -Path $OriginalPath -Algorithm SHA256).Hash
     $restoredHash = (Get-FileHash -Path $RestoredPath -Algorithm SHA256).Hash
-    
+
     return $originalHash -eq $restoredHash
 }
 
@@ -169,7 +179,7 @@ if (-not (Test-Path $BackupPath)) {
     Write-ValidationLog "Backup path not accessible: $BackupPath" -Level Error
     $validationResults.FailedBackups += "Backup repository not accessible"
     $validationResults.TotalFailed++
-    
+
     # Send alert and exit
     if ($EmailTo) {
         $subject = "⚠️ CRITICAL: Backup Repository Not Accessible"
@@ -197,11 +207,11 @@ if (-not (Test-Path $BackupPath)) {
 </body>
 </html>
 "@
-        
+
         Send-MailMessage -To $EmailTo -From "BackupValidation@company.com" `
             -Subject $subject -Body $body -BodyAsHtml -SmtpServer $SMTPServer
     }
-    
+
     exit 1
 }
 
@@ -242,9 +252,9 @@ else {
 
 foreach ($backup in $backupFiles) {
     $validationResults.TotalTested++
-    
+
     Write-Host "`n--- Testing: $($backup.Name) ---" -ForegroundColor Cyan
-    
+
     $testResult = @{
         FileName        = $backup.Name
         FilePath        = $backup.FullName
@@ -255,7 +265,7 @@ foreach ($backup in $backupFiles) {
         Issues          = @()
         RestoreTime     = $null
     }
-    
+
     # Check backup age
     if ($testResult.Age -gt $MaxBackupAgeHours) {
         $testResult.Issues += "Backup is $([math]::Round($testResult.Age, 1)) hours old (threshold: $MaxBackupAgeHours hours)"
@@ -265,7 +275,7 @@ foreach ($backup in $backupFiles) {
     else {
         Write-ValidationLog "  ✓ Backup age: $([math]::Round($testResult.Age, 1)) hours" -Level Success
     }
-    
+
     # Test file integrity (basic read test)
     try {
         $stream = [System.IO.File]::OpenRead($backup.FullName)
@@ -278,99 +288,135 @@ foreach ($backup in $backupFiles) {
         Write-ValidationLog "  ✗ File read error: $_" -Level Error
         continue
     }
-    
+
     # Perform restore test based on backup type
     switch ($BackupType) {
         "File" {
             if ($backup.Extension -eq ".zip") {
+                $testExtractPath = Join-Path $TestRestorePath $backup.BaseName
                 try {
                     $restoreStart = Get-Date
-                    $testExtractPath = Join-Path $TestRestorePath $backup.BaseName
-                    
+
                     if (Test-Path $testExtractPath) {
                         Remove-Item $testExtractPath -Recurse -Force
                     }
-                    
+
                     Expand-Archive -Path $backup.FullName -DestinationPath $testExtractPath -Force -ErrorAction Stop
-                    
+
                     $testResult.RestoreTime = (New-TimeSpan -Start $restoreStart -End (Get-Date)).TotalSeconds
-                    
-                    # Verify files were extracted
-                    $extractedFiles = Get-ChildItem -Path $testExtractPath -Recurse -File
-                    
+
+                    $extractedFiles = @(Get-ChildItem -Path $testExtractPath -Recurse -File)
+
                     if ($extractedFiles.Count -eq 0) {
                         $testResult.Issues += "Archive extracted but contained no files"
                         $testResult.Passed = $false
-                        Write-ValidationLog "  ✗ Archive is empty" -Level Error
+                        Write-ValidationLog "  [X] Archive is empty" -Level Error
                     }
                     else {
-                        Write-ValidationLog "  ✓ Restored $($extractedFiles.Count) file(s) in $([math]::Round($testResult.RestoreTime, 2))s" -Level Success
-                        
-                        # Test random file checksums (if sample files specified)
-                        if ($SampleFileCount -gt 0 -and $extractedFiles.Count -ge $SampleFileCount) {
-                            $sampleFiles = $extractedFiles | Get-Random -Count $SampleFileCount
-                            $checksumPassed = 0
-                            
-                            foreach ($file in $sampleFiles) {
-                                # Note: Can't validate checksum without original - just verify file is valid
-                                if ($file.Length -gt 0) {
-                                    $checksumPassed++
-                                }
+                        Write-ValidationLog "  [OK] Restored $($extractedFiles.Count) file(s) in $([math]::Round($testResult.RestoreTime, 2))s" -Level Success
+
+                        # Build an index of the uncompressed sizes recorded in the archive
+                        Add-Type -AssemblyName System.IO.Compression.FileSystem
+                        $entrySizes = @{}
+                        $zip = [System.IO.Compression.ZipFile]::OpenRead($backup.FullName)
+                        try {
+                            foreach ($entry in $zip.Entries) {
+                                if ($entry.Name) { $entrySizes[$entry.FullName.Replace('/', '\')] = $entry.Length }
                             }
-                            
-                            Write-ValidationLog "  ✓ Verified $checksumPassed/$SampleFileCount sample files" -Level Success
+                        }
+                        finally { $zip.Dispose() }
+
+                        $sampleCount = [math]::Min([math]::Max($SampleFileCount, 1), $extractedFiles.Count)
+                        $sampleFiles = $extractedFiles | Get-Random -Count $sampleCount
+                        $sizeMismatches = 0
+                        $hashMatches = 0
+                        $changedSinceBackup = 0
+
+                        foreach ($file in $sampleFiles) {
+                            $relative = $file.FullName.Substring($testExtractPath.Length).TrimStart('\')
+
+                            if ($entrySizes.ContainsKey($relative) -and $entrySizes[$relative] -ne $file.Length) {
+                                $sizeMismatches++
+                                $testResult.Issues += "Restored size mismatch: $relative (archive $($entrySizes[$relative]) bytes, restored $($file.Length))"
+                            }
+
+                            if ($SourcePath) {
+                                $match = Test-FileChecksum -OriginalPath (Join-Path $SourcePath $relative) -RestoredPath $file.FullName
+                                if ($match -eq $true) { $hashMatches++ }
+                                elseif ($match -eq $false) { $changedSinceBackup++ }
+                            }
+                        }
+
+                        if ($sizeMismatches -gt 0) {
+                            $testResult.Passed = $false
+                            Write-ValidationLog "  [X] $sizeMismatches/$sampleCount sampled files do not match the archive index" -Level Error
+                        }
+                        else {
+                            Write-ValidationLog "  [OK] $sampleCount sampled files match the archive index" -Level Success
+                        }
+
+                        if ($SourcePath) {
+                            Write-ValidationLog "  SHA256 vs source: $hashMatches identical, $changedSinceBackup changed since backup" -Level Info
                         }
                     }
-                    
-                    # Cleanup
-                    Remove-Item $testExtractPath -Recurse -Force -ErrorAction SilentlyContinue
                 }
                 catch {
                     $testResult.Issues += "Restore failed: $_"
                     $testResult.Passed = $false
-                    Write-ValidationLog "  ✗ Restore failed: $_" -Level Error
+                    Write-ValidationLog "  [X] Restore failed: $_" -Level Error
+                }
+                finally {
+                    Remove-Item $testExtractPath -Recurse -Force -ErrorAction SilentlyContinue
                 }
             }
             elseif ($backup.Extension -in @(".vhd", ".vhdx")) {
+                $mounted = $false
                 try {
-                    # Mount VHD for testing
-                    $mountResult = Mount-DiskImage -ImagePath $backup.FullName -PassThru -ErrorAction Stop
-                    if ($mountResult) {
-                        $disk = Get-DiskImage -ImagePath $backup.FullName | Get-Disk
-                    $partition = Get-Partition -DiskNumber $disk.Number | Where-Object { $_.DriveLetter }
-                    
+                    # Read-only so the test cannot modify the backup or its timestamp
+                    Mount-DiskImage -ImagePath $backup.FullName -Access ReadOnly -ErrorAction Stop | Out-Null
+                    $mounted = $true
+
+                    $disk = Get-DiskImage -ImagePath $backup.FullName | Get-Disk
+                    $partition = Get-Partition -DiskNumber $disk.Number | Where-Object { $_.DriveLetter } | Select-Object -First 1
+
                     if ($partition) {
                         $driveLetter = $partition.DriveLetter
-                        $files = Get-ChildItem -Path "${driveLetter}:\" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 100
-                        
-                        Write-ValidationLog "  ✓ Mounted VHD - found $($files.Count) files on ${driveLetter}:\" -Level Success
-                        
-                        # Dismount
-                        Dismount-DiskImage -ImagePath $backup.FullName -ErrorAction SilentlyContinue
-                    }
+                        $files = @(Get-ChildItem -Path "${driveLetter}:\" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 100)
+
+                        if ($files.Count -gt 0) {
+                            Write-ValidationLog "  [OK] Mounted VHD read-only - found $($files.Count)+ files on ${driveLetter}:\" -Level Success
+                        }
+                        else {
+                            $testResult.Issues += "VHD mounted but no files were readable"
+                            $testResult.Passed = $false
+                            Write-ValidationLog "  [!] VHD mounted but contains no readable files" -Level Warning
+                        }
                     }
                     else {
                         $testResult.Issues += "VHD mounted but no accessible partitions found"
                         $testResult.Passed = $false
-                        Write-ValidationLog "  ⚠️  VHD mounted but no partitions accessible" -Level Warning
+                        Write-ValidationLog "  [!] VHD mounted but no partitions accessible" -Level Warning
                     }
                 }
                 catch {
                     $testResult.Issues += "VHD mount failed: $_"
                     $testResult.Passed = $false
-                    Write-ValidationLog "  ✗ VHD mount failed: $_" -Level Error
+                    Write-ValidationLog "  [X] VHD mount failed: $_" -Level Error
+                }
+                finally {
+                    if ($mounted) { Dismount-DiskImage -ImagePath $backup.FullName -ErrorAction SilentlyContinue | Out-Null }
                 }
             }
         }
-        
+
         "SQLDatabase" {
             # Note: Full SQL restore test requires SQL Server and would be destructive
             # Instead, validate backup header
             Write-ValidationLog "  ℹ️  SQL backup header validation (full restore requires SQL Server)" -Level Info
-            
+
             # Could use: RESTORE HEADERONLY FROM DISK = 'backup.bak'
             # But requires SQL Server connection - simulating basic check here
-            
+
             if ($backup.Length -lt 1KB) {
                 $testResult.Issues += "Backup file suspiciously small (< 1KB)"
                 $testResult.Passed = $false
@@ -380,12 +426,12 @@ foreach ($backup in $backupFiles) {
                 Write-ValidationLog "  ✓ File size appears valid: $([math]::Round($backup.Length / 1MB, 2)) MB" -Level Success
             }
         }
-        
+
         default {
             Write-ValidationLog "  ℹ️  Basic validation only for $BackupType" -Level Info
         }
     }
-    
+
     # Add to results
     if ($testResult.Passed) {
         $validationResults.TestedBackups += $testResult
@@ -407,10 +453,10 @@ Write-Host "`n--- Checking for Backup Gaps ---" -ForegroundColor Cyan
 
 if ($backupFiles.Count -gt 1) {
     $sortedBackups = $backupFiles | Sort-Object LastWriteTime
-    
+
     for ($i = 1; $i -lt $sortedBackups.Count; $i++) {
         $gap = (New-TimeSpan -Start $sortedBackups[$i - 1].LastWriteTime -End $sortedBackups[$i].LastWriteTime).TotalHours
-        
+
         if ($gap -gt $MaxBackupAgeHours) {
             $warning = "Gap detected: $([math]::Round($gap, 1)) hours between $($sortedBackups[$i - 1].Name) and $($sortedBackups[$i].Name)"
             $validationResults.Warnings += $warning
@@ -443,7 +489,7 @@ if ($EmailTo) {
         [math]::Round(($validationResults.TotalPassed / $validationResults.TotalTested) * 100, 1)
     }
     else { 0 }
-    
+
     $statusColor = if ($validationResults.TotalFailed -eq 0 -and $validationResults.TotalWarnings -eq 0) {
         "#5cb85c"  # Green
     }
@@ -453,7 +499,7 @@ if ($EmailTo) {
     else {
         "#f0ad4e"  # Yellow
     }
-    
+
     $statusText = if ($validationResults.TotalFailed -eq 0 -and $validationResults.TotalWarnings -eq 0) {
         "✓ ALL BACKUPS VALIDATED"
     }
@@ -463,7 +509,7 @@ if ($EmailTo) {
     else {
         "⚠️ BACKUP WARNINGS"
     }
-    
+
     $failureDetails = if ($validationResults.FailedBackups.Count -gt 0) {
         $rows = foreach ($failed in $validationResults.FailedBackups) {
             "<tr>
@@ -485,14 +531,14 @@ if ($EmailTo) {
 "@
     }
     else { "" }
-    
+
     $warningDetails = if ($validationResults.Warnings.Count -gt 0) {
         "<h3 style='color: #f0ad4e;'>Warnings</h3><ul>" +
         ($validationResults.Warnings | ForEach-Object { "<li>$_</li>" } | Out-String) +
         "</ul>"
     }
     else { "" }
-    
+
     $emailBody = @"
 <html>
 <body style="font-family: Arial, sans-serif;">
@@ -522,11 +568,11 @@ $warningDetails
 </body>
 </html>
 "@
-    
+
     Send-MailMessage -To $EmailTo -From "BackupValidation@company.com" `
         -Subject "Backup Validation Report - $statusText" `
         -Body $emailBody -BodyAsHtml -SmtpServer $SMTPServer
-    
+
     Write-ValidationLog "Email report sent to $EmailTo" -Level Success
 }
 

@@ -1,4 +1,4 @@
-################################################
+﻿################################################
 # Author: Luis Ramirez                         #
 # Created: 2-7-2019                            #
 # Updated: 1-23-2026                           #
@@ -10,19 +10,19 @@
 .DESCRIPTION
     This script performs comprehensive lockout investigation:
     - Queries all domain controllers for lockout events
-    - Checks Azure AD/Office 365 sign-in logs
+    - Checks Entra ID (Azure AD) sign-in logs via Microsoft Graph
     - Identifies the SOURCE: workstation name, IP address, location
     - Detects Mobile Access Management (MAM) lockouts from personal devices
     - Distinguishes between:
         * User error (wrong password on corporate device)
         * MAM issue (Office 365 app on mobile with old password)
         * Compromised account (external IP, suspicious patterns)
-    
+
     MAM Detection:
     - Analyzes device signatures and client app info
     - Identifies Office mobile apps with cached credentials
     - Flags personal devices vs corporate-managed devices
-    
+
     Security Analysis:
     - Flags external/foreign IP addresses
     - Identifies unusual login times
@@ -33,7 +33,8 @@
     Username to investigate (SamAccountName)
 
 .PARAMETER IncludeAzureAD
-    Include Azure AD/Office 365 sign-in analysis (requires AzureAD module)
+    Include Entra ID sign-in log and registered-device analysis (requires Microsoft.Graph
+    Authentication/Users/Reports modules; sign-in logs need Entra ID P1/P2).
 
 .PARAMETER HoursBack
     How many hours of logs to analyze (default: 24)
@@ -43,21 +44,22 @@
 
 .EXAMPLE
     .\Find-AccountLockoutSource.ps1 -UserName "jdoe"
-    
+
     Quick lockout investigation for user jdoe.
 
 .EXAMPLE
     .\Find-AccountLockoutSource.ps1 -UserName "jdoe" -IncludeAzureAD -ExportReport
-    
+
     Full investigation including Azure AD with HTML report.
 
 .NOTES
     Requires:
     - Domain Admin or Account Operator permissions
     - Access to Security event logs on all DCs
-    - AzureAD PowerShell module (for -IncludeAzureAD)
+    - Microsoft.Graph.Authentication, .Users and .Reports modules (for -IncludeAzureAD)
+      Scopes: User.Read.All, AuditLog.Read.All, Device.Read.All
     - Security log auditing enabled for account lockouts
-    
+
     Common Event IDs:
     - 4740: Account locked out (shows source computer)
     - 4625: Failed logon (shows IP/workstation)
@@ -73,6 +75,7 @@ param(
     [string]$UserName,
 
     [Parameter(Mandatory = $false)]
+    [Alias("IncludeEntraID")]
     [switch]$IncludeAzureAD,
 
     [Parameter(Mandatory = $false)]
@@ -97,11 +100,11 @@ catch {
 
 if ($IncludeAzureAD) {
     try {
-        Import-Module AzureAD -ErrorAction Stop
+        Import-Module Microsoft.Graph.Authentication, Microsoft.Graph.Users, Microsoft.Graph.Reports -ErrorAction Stop
     }
     catch {
-        Write-Warning "AzureAD module not found. Install with: Install-Module AzureAD"
-        Write-Warning "Continuing without Azure AD analysis..."
+        Write-Warning "Microsoft Graph modules not found. Install with: Install-Module Microsoft.Graph -Scope CurrentUser"
+        Write-Warning "Continuing without Entra ID analysis..."
         $IncludeAzureAD = $false
     }
 }
@@ -116,7 +119,7 @@ function Write-InvestigationLog {
         [ValidateSet("Info", "Warning", "Error", "Success")]
         [string]$Level = "Info"
     )
-    
+
     $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
     $color = switch ($Level) {
         "Success" { "Green" }
@@ -124,15 +127,26 @@ function Write-InvestigationLog {
         "Error" { "Red" }
         default { "White" }
     }
-    
+
     Write-Host "[$timestamp] [$Level] $Message" -ForegroundColor $color
 }
 
 function Get-IPGeolocation {
     param([string]$IPAddress)
-    
-    # Simple check for internal vs external
-    if ($IPAddress -match '^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)') {
+
+    # Normalise IPv4-mapped IPv6 (e.g. ::ffff:10.1.2.3, as logged in 4771 events)
+    $IPAddress = "$IPAddress".Trim() -replace '^::ffff:', ''
+
+    if ($IPAddress -in @('::1', '127.0.0.1') -or $IPAddress -match '^127\.') {
+        return [PSCustomObject]@{
+            IsInternal = $true
+            Location = "Loopback (local logon)"
+            Risk = "Low"
+        }
+    }
+    # RFC1918, link-local (169.254/16, fe80::/10) and IPv6 unique-local (fc00::/7)
+    if ($IPAddress -match '^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|169\.254\.)' -or
+        $IPAddress -match '^(fe[89ab][0-9a-f]:|f[cd][0-9a-f]{2}:)') {
         return [PSCustomObject]@{
             IsInternal = $true
             Location = "Internal Network"
@@ -161,25 +175,25 @@ function Test-MAMSignature {
         [string]$DeviceDetail,
         [string]$UserAgent
     )
-    
+
     $isMAM = $false
     $deviceType = "Unknown"
     $isCorporate = $false
-    
+
     # Check for Office mobile apps
     if ($ClientApp -match "Microsoft Office|Outlook|OneDrive|Teams|SharePoint" -and
         $UserAgent -match "Mobile|iOS|Android|iPhone|iPad") {
         $isMAM = $true
-        $deviceType = if ($UserAgent -match "iOS|iPhone|iPad") { "iOS Device" } 
+        $deviceType = if ($UserAgent -match "iOS|iPhone|iPad") { "iOS Device" }
                       elseif ($UserAgent -match "Android") { "Android Device" }
                       else { "Mobile Device" }
     }
-    
+
     # Check for Intune/corporate managed
     if ($DeviceDetail -match "Intune|MDM|Managed|Corporate") {
         $isCorporate = $true
     }
-    
+
     return [PSCustomObject]@{
         IsMAM = $isMAM
         DeviceType = $deviceType
@@ -218,14 +232,14 @@ $results = @{
 try {
     $user = Get-ADUser -Identity $UserName -Properties LockedOut, LockoutTime, BadPwdCount, LastBadPasswordAttempt, PasswordLastSet, Enabled -ErrorAction Stop
     $results.User = $user
-    
+
     Write-InvestigationLog "User found: $($user.Name)" -Level Success
     Write-InvestigationLog "  Locked Out: $($user.LockedOut)" -Level $(if ($user.LockedOut) { "Warning" } else { "Success" })
     Write-InvestigationLog "  Lockout Time: $($user.LockoutTime)" -Level Info
     Write-InvestigationLog "  Bad Password Count: $($user.BadPwdCount)" -Level Info
     Write-InvestigationLog "  Last Bad Password: $($user.LastBadPasswordAttempt)" -Level Info
     Write-InvestigationLog "  Password Last Set: $($user.PasswordLastSet)" -Level Info
-    
+
     if (-not $user.LockedOut -and $user.BadPwdCount -eq 0) {
         Write-InvestigationLog "Account is not currently locked and has no bad password attempts." -Level Success
         Write-InvestigationLog "Checking historical lockout events..." -Level Info
@@ -247,7 +261,7 @@ $allDCs = Get-ADDomainController -Filter * | Select-Object -ExpandProperty HostN
 
 foreach ($dc in $allDCs) {
     Write-InvestigationLog "  Checking DC: $dc" -Level Info
-    
+
     try {
         # Event 4740: Account lockout
         $lockoutEvents = Get-WinEvent -ComputerName $dc -FilterHashtable @{
@@ -257,10 +271,10 @@ foreach ($dc in $allDCs) {
         } -ErrorAction SilentlyContinue | Where-Object {
             $_.Properties[0].Value -eq $UserName
         }
-        
+
         foreach ($lockoutEvent in $lockoutEvents) {
             $sourceComputer = $lockoutEvent.Properties[1].Value
-            
+
             $results.LockoutEvents += [PSCustomObject]@{
                 TimeCreated = $lockoutEvent.TimeCreated
                 DomainController = $dc
@@ -268,26 +282,23 @@ foreach ($dc in $allDCs) {
                 EventID = 4740
                 Message = "Account locked out"
             }
-            
+
             Write-InvestigationLog "    LOCKOUT: $($lockoutEvent.TimeCreated) from $sourceComputer" -Level Warning
         }
-        
+
         # Event 4625: Failed logon attempts
-        $failedLogons = Get-WinEvent -ComputerName $dc -FilterHashtable @{
-            LogName = 'Security'
-            ID = 4625
-            StartTime = $startTime
-        } -ErrorAction SilentlyContinue | Where-Object {
-            $_.Properties[5].Value -eq $UserName
-        } | Select-Object -First 50  # Limit to prevent overwhelming data
-        
+        $msBack = [int64]$HoursBack * 3600000
+        $userXPath = "*[System[(EventID={0}) and TimeCreated[timediff(@SystemTime) <= $msBack]]] and *[EventData[Data[@Name='TargetUserName']='$UserName']]"
+        $failedLogons = Get-WinEvent -ComputerName $dc -LogName Security -FilterXPath ($userXPath -f 4625) `
+            -MaxEvents 50 -ErrorAction SilentlyContinue
+
         foreach ($failedEvent in $failedLogons) {
             $workstation = $failedEvent.Properties[13].Value
             $ipAddress = $failedEvent.Properties[19].Value
             $failureReason = $failedEvent.Properties[8].Value
-            
+
             $geoInfo = Get-IPGeolocation -IPAddress $ipAddress
-            
+
             $results.FailedLogons += [PSCustomObject]@{
                 TimeCreated = $failedEvent.TimeCreated
                 DomainController = $dc
@@ -298,9 +309,40 @@ foreach ($dc in $allDCs) {
                 IsInternal = $geoInfo.IsInternal
                 Risk = $geoInfo.Risk
             }
-            
+
             $riskColor = if ($geoInfo.Risk -eq "HIGH") { "Red" } else { "Yellow" }
-            Write-Host "    FAILED LOGON: $($event.TimeCreated) from $workstation ($ipAddress) [$($geoInfo.Location)]" -ForegroundColor $riskColor
+            Write-Host "    FAILED LOGON: $($failedEvent.TimeCreated) from $workstation ($ipAddress) [$($geoInfo.Location)]" -ForegroundColor $riskColor
+        }
+
+        # Event 4771: Kerberos pre-authentication failed. On DCs this is where most
+        # domain bad-password attempts appear (4625 only covers NTLM/interactive logons to the DC).
+        $kerbFailures = Get-WinEvent -ComputerName $dc -LogName Security -FilterXPath ($userXPath -f 4771) `
+            -MaxEvents 50 -ErrorAction SilentlyContinue
+
+        foreach ($kerbEvent in $kerbFailures) {
+            $ipAddress = $kerbEvent.Properties[6].Value
+            $statusCode = '0x{0:X}' -f [int]$kerbEvent.Properties[4].Value
+            $failureReason = switch ($statusCode) {
+                '0x18' { "Bad password" }
+                '0x12' { "Account disabled/expired/locked" }
+                '0x17' { "Password expired" }
+                default { "Kerberos pre-auth failure ($statusCode)" }
+            }
+            $geoInfo = Get-IPGeolocation -IPAddress $ipAddress
+            $source = "$ipAddress" -replace '^::ffff:', ''
+
+            $results.FailedLogons += [PSCustomObject]@{
+                TimeCreated = $kerbEvent.TimeCreated
+                DomainController = $dc
+                Workstation = $source   # 4771 records the client IP, not a workstation name
+                IPAddress = $source
+                FailureReason = $failureReason
+                Location = $geoInfo.Location
+                IsInternal = $geoInfo.IsInternal
+                Risk = $geoInfo.Risk
+            }
+            $riskColor = if ($geoInfo.Risk -eq "HIGH") { "Red" } else { "Yellow" }
+            Write-Host "    KERBEROS FAILURE: $($kerbEvent.TimeCreated) from $source - $failureReason [$($geoInfo.Location)]" -ForegroundColor $riskColor
         }
     }
     catch {
@@ -316,48 +358,67 @@ Write-InvestigationLog "Found $($results.FailedLogons.Count) failed logon attemp
 #region Azure AD / Office 365 Analysis
 
 if ($IncludeAzureAD) {
-    Write-InvestigationLog "`nConnecting to Azure AD..." -Level Info
-    
+    Write-InvestigationLog "`nConnecting to Microsoft Graph..." -Level Info
+
     try {
-        Connect-AzureAD -ErrorAction Stop | Out-Null
-        Write-InvestigationLog "Connected to Azure AD" -Level Success
-        
-        Write-InvestigationLog "Querying Azure AD sign-in logs (this may take a moment)..." -Level Info
-        
-        # Get user's Azure AD object
-        $azureUser = Get-AzureADUser -SearchString $UserName -ErrorAction SilentlyContinue
-        
-        if ($azureUser) {
-            # Note: Sign-in logs require Azure AD Premium and may need Microsoft.Graph module
-            Write-InvestigationLog "Azure AD user found: $($azureUser.UserPrincipalName)" -Level Success
-            Write-InvestigationLog "  Account Enabled: $($azureUser.AccountEnabled)" -Level Info
-            
-            # Simulated Azure AD analysis (actual implementation would use Get-AzureADAuditSignInLogs)
-            Write-InvestigationLog "  Note: Full Azure AD sign-in analysis requires Microsoft.Graph module" -Level Info
-            Write-InvestigationLog "  Install with: Install-Module Microsoft.Graph" -Level Info
-            
-            # Check for registered devices
-            $devices = Get-AzureADUserRegisteredDevice -ObjectId $azureUser.ObjectId -ErrorAction SilentlyContinue
-            
-            if ($devices) {
-                Write-InvestigationLog "`nRegistered Devices:" -Level Info
-                foreach ($device in $devices) {
-                    $managed = if ($device.IsManaged) { "Corporate Managed" } else { "Personal/Unmanaged" }
-                    Write-InvestigationLog "  - $($device.DisplayName) [$($device.DeviceOSType)] - $managed" -Level Info
-                    
-                    if (-not $device.IsManaged -and $device.DeviceOSType -match "iOS|Android") {
-                        Write-InvestigationLog "    WARNING: Personal mobile device detected - potential MAM lockout source" -Level Warning
-                        $results.Analysis.IsMAMIssue = $true
-                    }
+        Connect-MgGraph -Scopes "User.Read.All", "AuditLog.Read.All", "Device.Read.All" -NoWelcome -ErrorAction Stop
+        Write-InvestigationLog "Connected to Microsoft Graph" -Level Success
+
+        $mgUser = Get-MgUser -UserId $user.UserPrincipalName -Property Id, UserPrincipalName, AccountEnabled -ErrorAction Stop
+        Write-InvestigationLog "Entra ID user found: $($mgUser.UserPrincipalName)" -Level Success
+        Write-InvestigationLog "  Account Enabled: $($mgUser.AccountEnabled)" -Level Info
+
+        # Failed sign-ins (requires Entra ID P1/P2)
+        Write-InvestigationLog "Querying Entra ID sign-in logs (this may take a moment)..." -Level Info
+        $since = $startTime.ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+        try {
+            $signIns = Get-MgAuditLogSignIn -Filter "userId eq '$($mgUser.Id)' and createdDateTime ge $since" -Top 200 -ErrorAction Stop |
+                Where-Object { $_.Status.ErrorCode -ne 0 }
+
+            foreach ($signIn in $signIns) {
+                $mam = Test-MAMSignature -ClientApp $signIn.AppDisplayName `
+                    -DeviceDetail ("{0} {1}" -f $signIn.DeviceDetail.OperatingSystem, $signIn.DeviceDetail.TrustType) `
+                    -UserAgent ("{0} {1}" -f $signIn.ClientAppUsed, $signIn.DeviceDetail.OperatingSystem)
+                if ($mam.LikelyPersonalDevice) { $results.Analysis.IsMAMIssue = $true }
+
+                $results.AzureADEvents += [PSCustomObject]@{
+                    TimeCreated = $signIn.CreatedDateTime
+                    App         = $signIn.AppDisplayName
+                    ClientApp   = $signIn.ClientAppUsed
+                    IPAddress   = $signIn.IpAddress
+                    Location    = "{0}, {1}" -f $signIn.Location.City, $signIn.Location.CountryOrRegion
+                    ErrorCode   = $signIn.Status.ErrorCode
+                    Reason      = $signIn.Status.FailureReason
+                    DeviceOS    = $signIn.DeviceDetail.OperatingSystem
+                    Managed     = $signIn.DeviceDetail.IsManaged
+                }
+            }
+            Write-InvestigationLog "  Failed Entra ID sign-ins: $($results.AzureADEvents.Count)" -Level $(if ($results.AzureADEvents.Count -gt 0) { "Warning" } else { "Info" })
+        }
+        catch {
+            Write-InvestigationLog "  Could not read sign-in logs (needs AuditLog.Read.All and Entra ID P1/P2): $_" -Level Warning
+        }
+
+        # Registered devices (returned as directoryObjects; details are in AdditionalProperties)
+        $devices = Get-MgUserRegisteredDevice -UserId $mgUser.Id -All -ErrorAction SilentlyContinue
+        if ($devices) {
+            Write-InvestigationLog "`nRegistered Devices:" -Level Info
+            foreach ($device in $devices) {
+                $props = $device.AdditionalProperties
+                $isManaged = [bool]$props['isManaged']
+                $os = $props['operatingSystem']
+                $managed = if ($isManaged) { "Corporate Managed" } else { "Personal/Unmanaged" }
+                Write-InvestigationLog "  - $($props['displayName']) [$os] - $managed" -Level Info
+
+                if (-not $isManaged -and $os -match "iOS|Android") {
+                    Write-InvestigationLog "    WARNING: Personal mobile device detected - potential MAM lockout source" -Level Warning
+                    $results.Analysis.IsMAMIssue = $true
                 }
             }
         }
-        else {
-            Write-InvestigationLog "User not found in Azure AD" -Level Warning
-        }
     }
     catch {
-        Write-InvestigationLog "Azure AD connection failed: $_" -Level Error
+        Write-InvestigationLog "Entra ID analysis failed: $_" -Level Error
     }
 }
 
@@ -374,7 +435,7 @@ if ($results.LockoutEvents.Count -gt 0) {
     $mostRecentLockout = $results.LockoutEvents | Sort-Object TimeCreated -Descending | Select-Object -First 1
     $results.Analysis.LikelySource = $mostRecentLockout.SourceComputer
     $results.Analysis.Reason = "Account locked from: $($mostRecentLockout.SourceComputer)"
-    
+
     Write-InvestigationLog "Most Recent Lockout:" -Level Warning
     Write-InvestigationLog "  Time: $($mostRecentLockout.TimeCreated)" -Level Warning
     Write-InvestigationLog "  Source: $($mostRecentLockout.SourceComputer)" -Level Warning
@@ -387,11 +448,11 @@ if ($externalAttempts.Count -gt 0) {
     $results.Analysis.IsCompromised = $true
     Write-InvestigationLog "`n⚠️  SECURITY ALERT: External failed logon attempts detected!" -Level Error
     Write-InvestigationLog "  External attempts: $($externalAttempts.Count)" -Level Error
-    
+
     $externalAttempts | ForEach-Object {
         Write-InvestigationLog "  - $($_.TimeCreated): $($_.IPAddress) [$($_.Location)]" -Level Error
     }
-    
+
     $results.Analysis.Recommendations += "IMMEDIATE: Reset password - account may be compromised"
     $results.Analysis.Recommendations += "IMMEDIATE: Review recent account activity for unauthorized access"
     $results.Analysis.Recommendations += "IMMEDIATE: Check for data exfiltration or unauthorized changes"
@@ -406,7 +467,7 @@ if ($recentPasswordChange -and $results.Analysis.IsMAMIssue) {
     Write-InvestigationLog "  Password changed recently: $($user.PasswordLastSet)" -Level Warning
     Write-InvestigationLog "  Personal mobile device(s) registered" -Level Warning
     Write-InvestigationLog "  Likely cause: Office 365 app on phone using old cached password" -Level Warning
-    
+
     $results.Analysis.Recommendations += "Have user update Office 365 app password on mobile device"
     $results.Analysis.Recommendations += "Check Outlook, OneDrive, Teams apps on personal devices"
     $results.Analysis.Recommendations += "User may need to sign out/sign in on mobile apps"
@@ -415,7 +476,7 @@ if ($recentPasswordChange -and $results.Analysis.IsMAMIssue) {
 # Pattern analysis
 if ($results.FailedLogons.Count -gt 10) {
     Write-InvestigationLog "`n⚠️  High volume of failed attempts: $($results.FailedLogons.Count)" -Level Warning
-    
+
     $uniqueSources = $results.FailedLogons | Select-Object -ExpandProperty Workstation -Unique
     if ($uniqueSources.Count -eq 1) {
         Write-InvestigationLog "  All attempts from same source: $($uniqueSources[0])" -Level Warning
@@ -431,8 +492,8 @@ if ($results.FailedLogons.Count -gt 10) {
 }
 
 # Time-based analysis
-$nightAttempts = $results.FailedLogons | Where-Object { 
-    $_.TimeCreated.Hour -lt 6 -or $_.TimeCreated.Hour -gt 22 
+$nightAttempts = $results.FailedLogons | Where-Object {
+    $_.TimeCreated.Hour -lt 6 -or $_.TimeCreated.Hour -gt 22
 }
 if ($nightAttempts.Count -gt 0) {
     Write-InvestigationLog "`n🌙 After-hours activity detected: $($nightAttempts.Count) attempts" -Level Warning
@@ -471,25 +532,25 @@ if ($user.LockedOut) {
 
 if ($ExportReport) {
     Write-InvestigationLog "`nGenerating HTML report..." -Level Info
-    
+
     $lockoutTable = if ($results.LockoutEvents.Count -gt 0) {
         $results.LockoutEvents | ConvertTo-Html -Fragment
     } else {
         "<p>No lockout events found in the last $HoursBack hours.</p>"
     }
-    
+
     $failedLogonTable = if ($results.FailedLogons.Count -gt 0) {
         $results.FailedLogons | ConvertTo-Html -Fragment
     } else {
         "<p>No failed logon attempts found.</p>"
     }
-    
+
     $recommendationsHtml = $results.Analysis.Recommendations | ForEach-Object { "<li>$_</li>" }
-    
-    $alertClass = if ($results.Analysis.IsCompromised) { "critical" } 
+
+    $alertClass = if ($results.Analysis.IsCompromised) { "critical" }
                   elseif ($results.Analysis.IsMAMIssue) { "warning" }
                   else { "info" }
-    
+
     $html = @"
 <!DOCTYPE html>
 <html>
@@ -523,7 +584,7 @@ if ($ExportReport) {
         <p><strong>Investigation Time:</strong> $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')</p>
         <p><strong>Time Range:</strong> Last $HoursBack hours</p>
     </div>
-    
+
     <div class="summary">
         <h2>Account Status</h2>
         <div class="stat">
@@ -543,27 +604,27 @@ if ($ExportReport) {
             <div class="stat-value">$($results.FailedLogons.Count)</div>
         </div>
     </div>
-    
+
     <div class="$alertClass">
         <h2>Analysis</h2>
         <p><strong>Likely Source:</strong> $($results.Analysis.LikelySource)</p>
         <p><strong>Compromised:</strong> $($results.Analysis.IsCompromised)</p>
         <p><strong>MAM Issue:</strong> $($results.Analysis.IsMAMIssue)</p>
     </div>
-    
+
     <div class="recommendations">
         <h2>Recommended Actions</h2>
         <ul>
             $($recommendationsHtml -join "`n")
         </ul>
     </div>
-    
+
     <h2>Lockout Events</h2>
     $lockoutTable
-    
+
     <h2>Failed Logon Attempts</h2>
     $failedLogonTable
-    
+
     <div style="margin-top: 40px; padding-top: 20px; border-top: 1px solid #ddd; color: #666; font-size: 12px;">
         <p>Generated by: Luis Ramirez | Account Lockout Investigation Tool</p>
         <p>Report generated: $(Get-Date -Format 'yyyy-MM-dd HH:mm:ss')</p>
@@ -571,7 +632,7 @@ if ($ExportReport) {
 </body>
 </html>
 "@
-    
+
     $html | Out-File -FilePath $ReportPath -Encoding UTF8
     Write-InvestigationLog "Report saved to: $ReportPath" -Level Success
 }

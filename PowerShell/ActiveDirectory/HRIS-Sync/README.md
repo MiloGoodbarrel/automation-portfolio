@@ -162,10 +162,21 @@ Register-ScheduledTask -Action $action -Trigger $trigger `
 |-----------|------|----------|-------------|
 | `-CsvPath` | String | Yes | Path to HR export CSV file |
 | `-ExclusionListPath` | String | No | Path to service account exclusion list |
-| `-LogPath` | String | No | Path for log file output (default: script directory) |
+| `-DepartmentMapPath` | String | No | CSV `Department,TemplateAccount` - new users get the template's groups |
+| `-NewUserOU` / `-DisabledUserOU` | String | No | Where new / separated accounts go |
+| `-ManagedUserOUs` | String[] | No | Layer 3 - only accounts under these OUs are touched (default: `-NewUserOU`) |
+| `-ProtectedPrefixes` | String[] | No | Layer 2 - delimited prefixes (`svc_`, `SA-`, `DA-` ...) never touched |
+| `-ApproveSeparations` | Switch | No | Layer 5 - actually disable separations (otherwise they are only reported) |
+| `-MaxSeparationPercent` | Double | No | Abort before any change if separations exceed this % (default 5) |
+| `-Force` | Switch | No | Override the separation threshold |
+| `-LogPath` | String | No | Folder for log, actions CSV and approval report (default: `.\Logs`) |
 | `-WhatIf` | Switch | No | Dry-run mode - shows changes without applying |
-| `-Verbose` | Switch | No | Detailed logging output |
-| `-MailTo` | String | No | Email address for completion report |
+| `-Verbose` | Switch | No | Detailed logging output (includes why each protected account was skipped) |
+| `-MailTo` / `-SMTPServer` | String | No | Email the summary and CSV reports |
+
+Employees whose EmployeeID is in AD but missing from the export are written to a
+review report and are **never disabled automatically** - a truncated export must not
+cause an outage.
 
 ## Output & Logging
 
@@ -249,6 +260,6 @@ To adapt this script for your organization:
 
 ---
 
-**Last Updated:** January 2026  
-**Original Implementation:** March 2019  
+**Last Updated:** January 2026
+**Original Implementation:** March 2019
 **Production Status:** Successfully running for 5+ years

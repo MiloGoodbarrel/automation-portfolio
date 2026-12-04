@@ -64,7 +64,7 @@ Automates the complete employee lifecycle from hire to separation, with enterpri
 
 **Features:**
 - ✅ **Automated Provisioning:** Creates accounts for new hires using template-based group assignment
-- ✅ **Automated Deprovisioning:** Disables separated employees within 24 hours
+- ✅ **Approval-Gated Deprovisioning:** Separations go to an approval report; disabled with `-ApproveSeparations`
 - ✅ **Multi-Layer Safety:** Prevents accidental modification of service/admin/template accounts
 - ✅ **Compliance Ready:** Full audit logging, EmployeeID tracking, retention policies
 - ✅ **Email Reporting:** Automated notifications to IT/HR/Help Desk

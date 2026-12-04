@@ -38,6 +38,19 @@ log_message() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" | tee -a "$LOG_FILE"
 }
 
+# Current SSID. The legacy "airport" binary was removed in macOS 14.4, and macOS 15
+# redacts the SSID in "ipconfig getsummary" unless verbose mode is enabled (root only).
+get_ssid() {
+    local iface="$1" ssid
+    ssid=$(ipconfig getsummary "$iface" 2>/dev/null | awk -F ' SSID : ' '/ SSID : / {print $2; exit}')
+    if [ -z "$ssid" ] || [ "$ssid" = "<redacted>" ]; then
+        ipconfig setverbose 1 >/dev/null 2>&1
+        ssid=$(ipconfig getsummary "$iface" 2>/dev/null | awk -F ' SSID : ' '/ SSID : / {print $2; exit}')
+        ipconfig setverbose 0 >/dev/null 2>&1
+    fi
+    echo "$ssid"
+}
+
 log_message "=== Starting 802.1X WiFi Remediation ==="
 log_message "Target SSID: $CORPORATE_SSID"
 
@@ -58,13 +71,14 @@ fi
 log_message "WiFi interface: $wifi_interface"
 
 # Check if 802.1X profile is installed
-profile_installed=$(profiles list | grep -i "wifi" | grep -i "$CORPORATE_SSID")
+# "profiles list" only shows identifiers; the SSID is in the payload (SSID_STR)
+profile_installed=$(profiles show -type configuration -output stdout-xml 2>/dev/null | grep -A1 "<key>SSID_STR</key>" | grep -F "<string>$CORPORATE_SSID</string>")
 
 if [ -z "$profile_installed" ]; then
     log_message "WARNING: 802.1X configuration profile not detected"
-    
+
     osascript -e "display dialog \"802.1X configuration profile not installed.\n\nSSID: $CORPORATE_SSID\n\nPlease contact IT to deploy the enterprise WiFi profile via JAMF.\" buttons {\"OK\"} default button 1 with icon caution with title \"802.1X Configuration Missing\""
-    
+
     log_message "Action required: Deploy 802.1X profile via JAMF Pro"
     exit 2
 else
@@ -90,30 +104,30 @@ else
 fi
 
 # Check current WiFi connection
-current_ssid=$(/System/Library/PrivateFrameworks/Apple80211.framework/Versions/Current/Resources/airport -I | awk '/ SSID/ {print substr($0, index($0, $2))}')
+current_ssid=$(get_ssid "$wifi_interface")
 
 log_message "Current SSID: $current_ssid"
 
 # If connected to corporate SSID, test authentication
 if [ "$current_ssid" = "$CORPORATE_SSID" ]; then
     log_message "Connected to $CORPORATE_SSID - checking authentication status"
-    
+
     # Check if internet is accessible
     if curl -s --max-time 5 https://www.google.com >/dev/null; then
         log_message "SUCCESS: 802.1X authentication working - internet accessible"
-        
+
         osascript -e "display dialog \"802.1X WiFi is working correctly.\n\nSSID: $CORPORATE_SSID\nInternet: Connected\" buttons {\"OK\"} default button 1 with icon note with title \"802.1X Status: OK\""
         exit 0
     else
         log_message "ERROR: Connected to WiFi but no internet access"
         log_message "This may indicate 802.1X authentication failure"
-        
+
         # Attempt to rejoin network
         log_message "Attempting to rejoin $CORPORATE_SSID..."
         networksetup -setairportnetwork "$wifi_interface" "$CORPORATE_SSID"
-        
+
         sleep 5
-        
+
         # Retest
         if curl -s --max-time 5 https://www.google.com >/dev/null; then
             log_message "SUCCESS: Rejoin successful - internet now accessible"
@@ -127,19 +141,19 @@ if [ "$current_ssid" = "$CORPORATE_SSID" ]; then
     fi
 else
     log_message "Not currently connected to $CORPORATE_SSID"
-    
+
     # Attempt to join corporate WiFi
     user_action=$(osascript -e "display dialog \"You are not connected to $CORPORATE_SSID.\n\nWould you like to connect now?\" buttons {\"Cancel\", \"Connect\"} default button 2 with icon question" 2>/dev/null)
-    
+
     if echo "$user_action" | grep -q "Connect"; then
         log_message "User requested connection to $CORPORATE_SSID"
         networksetup -setairportnetwork "$wifi_interface" "$CORPORATE_SSID"
-        
+
         sleep 5
-        
+
         # Verify connection
-        new_ssid=$(/System/Library/PrivateFrameworks/Apple80211.framework/Versions/Current/Resources/airport -I | awk '/ SSID/ {print substr($0, index($0, $2))}')
-        
+        new_ssid=$(get_ssid "$wifi_interface")
+
         if [ "$new_ssid" = "$CORPORATE_SSID" ]; then
             log_message "SUCCESS: Connected to $CORPORATE_SSID"
             osascript -e 'display dialog "Successfully connected to corporate WiFi!" buttons {"OK"} default button 1 with icon note'

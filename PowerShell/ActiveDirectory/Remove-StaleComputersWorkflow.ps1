@@ -1,4 +1,4 @@
-################################################
+﻿################################################
 # Author: Luis Ramirez                         #
 # Created: 11-14-2019                          #
 # Updated: 1-23-2026                           #
@@ -30,7 +30,8 @@
     - Dry-run mode
     - Approval required for delete stage
     - Full backup before each action
-    - Rollback capability
+    - Pre-change state exported to CSV (for manual re-enable / move-back)
+    - Deleted objects are only recoverable if the AD Recycle Bin is enabled
     - Email notifications
 
 .PARAMETER CSVFile
@@ -336,6 +337,11 @@ switch ($Stage) {
     
     "Delete" {
         Write-WorkflowLog "`nStage 3: DELETING computers (staged 30+ days)" -Level Error
+
+        $recycleBin = Get-ADOptionalFeature -Filter "Name -eq 'Recycle Bin Feature'"
+        if (-not $recycleBin.EnabledScopes) {
+            Write-WorkflowLog "AD Recycle Bin is NOT enabled - deleted computer objects cannot be restored" -Level Warning
+        }
         
         if (-not $Force) {
             Write-Host "`n⚠️  WARNING: You are about to PERMANENTLY DELETE computer objects!" -ForegroundColor Red
@@ -379,7 +385,8 @@ switch ($Stage) {
                     Write-WorkflowLog "  WOULD DELETE: $($computer.Name)" -Level Error
                 }
                 else {
-                    Remove-ADComputer -Identity $computer.Name -Confirm:$false -ErrorAction Stop
+                    # Remove-ADComputer fails on objects with children (BitLocker recovery info, Hyper-V, etc.)
+                    Remove-ADObject -Identity $computer.DistinguishedName -Recursive -Confirm:$false -ErrorAction Stop
                     Write-WorkflowLog "  ✓ DELETED: $($computer.Name)" -Level Error
                     $processedCount++
                 }

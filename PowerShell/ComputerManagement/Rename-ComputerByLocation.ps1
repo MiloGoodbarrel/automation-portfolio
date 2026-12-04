@@ -1,33 +1,52 @@
-################################################
+﻿################################################
 # Author: Luis Ramirez                         #
 # Created: 5-27-2021                           #
-# Updated: 1-22-2026                           #
+# Updated: 12-4-2026                           #
 ################################################
-<###################################################################################
-# This script renames computers based on a customizable naming convention.        #
-# Can use subnet-based location detection, hardware type, and serial number.      #
-#                                                                                  #
-# Supports organizations of ANY size - from single office to global enterprise.   #
-#                                                                                  #
-# Parameters:                                                                      #
-#   -ConfigFile: CSV file with subnet mappings (columns: Subnet, LocationCode)    #
-#   -NamingTemplate: Pattern for computer name (e.g., "{Location}{HW}{Serial5}")  #
-#   -HardwareMap: Hashtable mapping hardware models to type codes (optional)      #
-#   -DefaultLocation: Location code if subnet not matched (default: "SITE")       #
-#   -DefaultHardware: Hardware code if model not matched (default: "PC")          #
-#   -Domain: Domain to use for credential (optional)                              #
-#   -DryRun: Test mode - shows what would happen without making changes           #
-#                                                                                  #
-# Examples:                                                                        #
-#   .\Rename-ComputerByLocation.ps1 -ConfigFile "subnets.csv" -DryRun             #
-#   .\Rename-ComputerByLocation.ps1 -NamingTemplate "{HW}-{Serial5}"              #
-#   .\Rename-ComputerByLocation.ps1 -DefaultLocation "HQ" -DefaultHardware "WS"   #
-###################################################################################
-.NOTES
-Author: Luis Ramirez
-#>
+<#
+.SYNOPSIS
+    Renames a computer from a naming template built from location, hardware type and serial.
 
-[CmdletBinding()]
+.DESCRIPTION
+    Builds a name such as "NYCLT4F2K9" from:
+      {Location}   - location code from the subnet map (longest/most specific match wins)
+      {HW}         - hardware code from -HardwareMap model patterns, then chassis type
+                     (laptop vs desktop), then -DefaultHardware
+      {Serial5}    - last 5 characters of the BIOS serial number
+      {SerialFull} - full serial number
+      {Model}      - model with spaces removed
+    The result is sanitised (letters, digits, hyphen), validated against the 15-character
+    NetBIOS limit and checked so it is not purely numeric.
+
+.PARAMETER ConfigFile
+    CSV with columns Subnet (CIDR, e.g. 10.20.0.0/16) and LocationCode.
+
+.PARAMETER NamingTemplate
+    Name pattern (default "{Location}{HW}{Serial5}").
+
+.PARAMETER HardwareMap
+    Ordered hashtable of model wildcard -> code. First match wins.
+
+.PARAMETER Domain
+    Prompt for domain credentials (needed to rename domain-joined computers in AD).
+
+.PARAMETER Force
+    Skip the interactive confirmation (for unattended deployment).
+
+.PARAMETER Restart
+    Restart automatically after a successful rename.
+
+.EXAMPLE
+    .\Rename-ComputerByLocation.ps1 -ConfigFile .\subnets.csv -WhatIf
+
+.EXAMPLE
+    .\Rename-ComputerByLocation.ps1 -NamingTemplate "{HW}-{Serial5}" -Force -Restart
+
+.NOTES
+    Author: Luis Ramirez
+    Must run elevated.
+#>
+[CmdletBinding(SupportsShouldProcess = $true)]
 param(
     [Parameter(Mandatory = $false)]
     [string]$ConfigFile,
@@ -36,7 +55,7 @@ param(
     [string]$NamingTemplate = "{Location}{HW}{Serial5}",
 
     [Parameter(Mandatory = $false)]
-    [hashtable]$HardwareMap,
+    [System.Collections.IDictionary]$HardwareMap,
 
     [Parameter(Mandatory = $false)]
     [string]$DefaultLocation = "SITE",
@@ -48,221 +67,198 @@ param(
     [string]$Domain,
 
     [Parameter(Mandatory = $false)]
-    [switch]$DryRun
+    [Alias("DryRun")]
+    [switch]$Preview,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$Force,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$Restart
 )
 
-# Function to check if IP is in subnet (CIDR notation)
 function Test-IPInSubnet {
-    param(
-        [string]$IPAddress,
-        [string]$Subnet
-    )
-    
-    $subnetParts = $Subnet.Split('/')
-    $subnetIP = $subnetParts[0]
-    $subnetMask = [int]$subnetParts[1]
-    
-    # Convert IP addresses to binary
-    $ipBinary = ([System.Net.IPAddress]::Parse($IPAddress)).GetAddressBytes()
-    $subnetBinary = ([System.Net.IPAddress]::Parse($subnetIP)).GetAddressBytes()
-    
-    # Calculate mask
-    $maskBytes = [byte[]]::new(4)
-    $fullBytes = [Math]::Floor($subnetMask / 8)
-    $remainingBits = $subnetMask % 8
-    
-    for ($i = 0; $i -lt $fullBytes; $i++) {
-        $maskBytes[$i] = 0xFF
-    }
-    if ($remainingBits -gt 0) {
-        $maskBytes[$fullBytes] = (0xFF -shl (8 - $remainingBits)) -band 0xFF
-    }
-    
-    # Compare
+    param([string]$IPAddress, [string]$Subnet)
+
+    $parts = $Subnet.Split('/')
+    $prefix = [int]$parts[1]
+    $ipBytes = ([System.Net.IPAddress]::Parse($IPAddress)).GetAddressBytes()
+    $netBytes = ([System.Net.IPAddress]::Parse($parts[0])).GetAddressBytes()
+
     for ($i = 0; $i -lt 4; $i++) {
-        if (($ipBinary[$i] -band $maskBytes[$i]) -ne ($subnetBinary[$i] -band $maskBytes[$i])) {
-            return $false
-        }
+        $bits = [math]::Max(0, [math]::Min(8, $prefix - 8 * $i))
+        $mask = if ($bits -eq 0) { 0 } else { (0xFF -shl (8 - $bits)) -band 0xFF }
+        if (($ipBytes[$i] -band $mask) -ne ($netBytes[$i] -band $mask)) { return $false }
     }
     return $true
 }
 
-# Load subnet configuration from CSV or use defaults
-$subnetMap = @{}
+#region Gather system information
 
-if ($ConfigFile) {
-    if (Test-Path $ConfigFile) {
-        Write-Host "Loading subnet configuration from: $ConfigFile" -ForegroundColor Cyan
-        $csvData = Import-Csv -Path $ConfigFile
-        foreach ($row in $csvData) {
-            if ($row.Subnet -and $row.LocationCode) {
-                $subnetMap[$row.Subnet] = $row.LocationCode
-            }
-        }
-        Write-Host "Loaded $($subnetMap.Count) subnet mapping(s)" -ForegroundColor Green
-    }
-    else {
-        Write-Warning "Config file not found: $ConfigFile. Using defaults."
-    }
-}
-
-# If no hardware map provided, use common defaults
-if (-not $HardwareMap) {
-    $HardwareMap = @{
-        "*Laptop*"       = "LT"
-        "*Notebook*"     = "LT"
-        "*Desktop*"      = "DT"
-        "*Workstation*"  = "WS"
-        "*Virtual*"      = "VM"
-        "*OptiPlex*"     = "DT"
-        "*Latitude*"     = "LT"
-        "*Precision*"    = "WS"
-        "*ThinkPad*"     = "LT"
-        "*ThinkCentre*"  = "DT"
-        "*EliteBook*"    = "LT"
-        "*ProBook*"      = "LT"
-        "*Surface*"      = "LT"
-    }
-}
-
-# Gather system information
 Write-Host "`n========== Computer Rename Utility ==========" -ForegroundColor Cyan
-Write-Host "Gathering system information...`n" -ForegroundColor Yellow
- (if mapping provided)
-$locationCode = $DefaultLocation
-if ($subnetMap.Count -gt 0) {
-    foreach ($subnet in $subnetMap.Keys) {
-        if (Test-IPInSubnet -IPAddress $IP -Subnet $subnet) {
-            $locationCode = $subnetMap[$subnet]
-            Write-Host "Location:     $locationCode (matched subnet $subnet)" -ForegroundColor Green
-            $matched = $true
-            break
-        }
-    }
-    if (-not $matched) {
-        Write-Warning "IP $IP did not match any subnet - using default: $DefaultLocation"
-    }
-}
-else {
-    Write-Host "Location:     $locationCode (using default - no subnet map provided)" -ForegroundColor Yellow
-}
 
-# Determine Hardware Type from Model
-$hardwareCode = $DefaultHardware
-$hwMatched = $false
-foreach ($pattern in $HardwareMap.Keys) {
-    if ($model -like $pattern) {
-        $hardwareCode = $HardwareMap[$pattern]
-        Write-Host "Hardware:     $hardwareCode (matched pattern: $pattern)" -ForegroundColor Green
-        $hwMatched = $true
-        break
-    }
-}
-
-if (-not $hwMatched) {
-    Write-Host "Hardware:     $hardwareCode (using default - model '$model' not matched)" -ForegroundColor Yellow
-}
-
-# Build new computer name using template
-# Available tokens: {Location}, {HW}, {Serial5}, {SerialFull}, {Model}
-$newName = $NamingTemplate
-$newName = $newName -replace '\{Location\}', $locationCode
-$newName = $newName -replace '\{HW\}', $hardwareCode
-$newName = $newName -replace '\{Serial5\}', $serialLast5
-$newName = $newName -replace '\{SerialFull\}', $serialFull
-$newName = $newName -replace '\{Model\}', ($model -replace '\s+', '')
-
-Write-Host "`nNaming Template: $NamingTemplate" -ForegroundColor Gray
-Write-Host "Proposed Name:  
-Write-Host "Serial:       $serialFull (using last 5: $serialLast5)" -ForegroundColor Gray
-
-# Get Hardware Model
+$currentName = $env:COMPUTERNAME
 $computerSystem = Get-CimInstance -ClassName Win32_ComputerSystem
-$model = $computerSystem.Model
-Write-Host "Model:        $model" -ForegroundColor Gray
+$model = "$($computerSystem.Model)".Trim()
+$serialFull = ("$((Get-CimInstance -ClassName Win32_BIOS).SerialNumber)".Trim()) -replace '[^A-Za-z0-9]', ''
+$serialLast5 = if ($serialFull.Length -gt 5) { $serialFull.Substring($serialFull.Length - 5) } else { $serialFull }
 
-# Determine Location from Subnet
-$locationCode = "UNK"
-foreach ($subnet in $SubnetMap.Keys) {
-    if (Test-IPInSubnet -IPAddress $IP -Subnet $subnet) {
-        $locationCode = $SubnetMap[$subnet]
-        Write-Host "Location:     $locationCode (matched subnet $subnet)" -ForegroundColor Green
-        break
-    }
+# IPv4 address of the interface that holds the default route
+$defaultRoute = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
+    Sort-Object RouteMetric | Select-Object -First 1
+$IP = if ($defaultRoute) {
+    (Get-NetIPAddress -InterfaceIndex $defaultRoute.InterfaceIndex -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Select-Object -First 1).IPAddress
 }
 
-if ($locationCode -eq "UNK") {
-    Write-Warning "Could not determine location from IP $IP - using 'UNK'"
-}
+Write-Host "Current name: $currentName"
+Write-Host "Model:        $model"
+Write-Host "Serial:       $serialFull (last 5: $serialLast5)"
+Write-Host "IP address:   $(if ($IP) { $IP } else { 'none (no default route)' })"
 
-# Determine Hardware Type from Model
-$hardwareCode = "XX"
-foreach ($pattern in $HardwareMap.Keys) {
-    if ($model -like $pattern) {
-        $hardwareCode = $HardwareMap[$pattern]
-        Write-Host "Hardware:     $hardwareCode (matched pattern: $pattern)" -ForegroundColor Green
-        break
-    }
-}
-
-if ($hardwareCode -eq "XX") {
-    Write-Warning "Could not determine hardware type from model '$model' - using 'XX'"
-}
-
-# Build new computer name
-$newName = "$locationCode$hardwareCode$serialLast5"
-Write-Host "`nProposed Name: $newName" -ForegroundColor Cyan
-
-# Validate name length (NetBIOS limit is 15 characters)
-if ($newName.Length -gt 15) {
-    Write-Error "Computer name '$newName' exceeds 15 character limit (${newName.Length} chars)"
+if (-not $serialFull) {
+    Write-Error "No usable BIOS serial number found - cannot build a unique name"
     exit 1
 }
 
-# Check if already named correctly
+#endregion
+
+#region Location from subnet map
+
+$locationCode = $DefaultLocation
+if ($ConfigFile) {
+    if (-not (Test-Path $ConfigFile)) {
+        Write-Error "Config file not found: $ConfigFile"
+        exit 1
+    }
+    $subnets = @(Import-Csv -Path $ConfigFile | Where-Object { $_.Subnet -match '^\d+\.\d+\.\d+\.\d+/\d{1,2}$' -and $_.LocationCode })
+    Write-Host "Loaded $($subnets.Count) subnet mapping(s)"
+
+    if ($IP) {
+        # Most specific (longest prefix) match wins
+        $match = $subnets |
+            Where-Object { Test-IPInSubnet -IPAddress $IP -Subnet $_.Subnet } |
+            Sort-Object { [int]($_.Subnet.Split('/')[1]) } -Descending |
+            Select-Object -First 1
+        if ($match) {
+            $locationCode = $match.LocationCode
+            Write-Host "Location:     $locationCode (subnet $($match.Subnet))" -ForegroundColor Green
+        }
+        else {
+            Write-Warning "IP $IP matched no subnet - using default location '$DefaultLocation'"
+        }
+    }
+}
+else {
+    Write-Host "Location:     $locationCode (default - no subnet map)" -ForegroundColor Yellow
+}
+
+#endregion
+
+#region Hardware type
+
+if (-not $HardwareMap) {
+    $HardwareMap = [ordered]@{
+        "*Virtual*"     = "VM"
+        "*VMware*"      = "VM"
+        "*Precision*"   = "WS"
+        "*Workstation*" = "WS"
+        "*Latitude*"    = "LT"
+        "*ThinkPad*"    = "LT"
+        "*EliteBook*"   = "LT"
+        "*ProBook*"     = "LT"
+        "*Surface*"     = "LT"
+        "*OptiPlex*"    = "DT"
+        "*ThinkCentre*" = "DT"
+    }
+}
+
+$hardwareCode = $null
+foreach ($pattern in $HardwareMap.Keys) {
+    if ($model -like $pattern) {
+        $hardwareCode = $HardwareMap[$pattern]
+        Write-Host "Hardware:     $hardwareCode (model matches '$pattern')" -ForegroundColor Green
+        break
+    }
+}
+if (-not $hardwareCode) {
+    # SMBIOS chassis types: portable/laptop/notebook/sub-notebook/tablet/convertible/detachable
+    $laptopChassis = 8, 9, 10, 14, 30, 31, 32
+    $chassis = @((Get-CimInstance -ClassName Win32_SystemEnclosure).ChassisTypes)
+    if ($chassis | Where-Object { $laptopChassis -contains $_ }) { $hardwareCode = "LT" }
+    elseif ($chassis.Count -gt 0 -and $chassis[0] -notin 1, 2) { $hardwareCode = "DT" }
+    else { $hardwareCode = $DefaultHardware }
+    Write-Host "Hardware:     $hardwareCode (from chassis type $($chassis -join ','))" -ForegroundColor Yellow
+}
+
+#endregion
+
+#region Build and validate name
+
+$newName = $NamingTemplate `
+    -replace '\{Location\}', $locationCode `
+    -replace '\{HW\}', $hardwareCode `
+    -replace '\{Serial5\}', $serialLast5 `
+    -replace '\{SerialFull\}', $serialFull `
+    -replace '\{Model\}', ($model -replace '\s+', '')
+$newName = ($newName -replace '[^A-Za-z0-9-]', '').Trim('-').ToUpperInvariant()
+
+Write-Host "`nTemplate:      $NamingTemplate"
+Write-Host "Proposed name: $newName" -ForegroundColor Cyan
+
+if (-not $newName) {
+    Write-Error "Template produced an empty name"
+    exit 1
+}
+if ($newName.Length -gt 15) {
+    Write-Error "Computer name '$newName' exceeds the 15 character NetBIOS limit ($($newName.Length) chars)"
+    exit 1
+}
+if ($newName -match '^\d+$') {
+    Write-Error "Computer name '$newName' cannot be purely numeric"
+    exit 1
+}
 if ($currentName -eq $newName) {
-    Write-Host "`nComputer is already named correctly!" -ForegroundColor Green
+    Write-Host "`nComputer is already named correctly." -ForegroundColor Green
     exit 0
 }
 
-# DryRun mode
-if ($DryRun) {
-    Write-Host "`n[DRY RUN MODE] Would rename computer from '$currentName' to '$newName'" -ForegroundColor Yellow
-    Write-Host "Run without -DryRun parameter to apply changes" -ForegroundColor Yellow
+#endregion
+
+#region Rename
+
+if ($Preview) {
+    Write-Host "`n[PREVIEW] Would rename '$currentName' to '$newName'" -ForegroundColor Yellow
     exit 0
 }
 
-# Prompt for confirmation
-Write-Host "`nWARNING: This will rename the computer and require a restart!" -ForegroundColor Red
-$confirmation = Read-Host "Continue? (yes/no)"
-if ($confirmation -ne "yes") {
-    Write-Host "Operation cancelled" -ForegroundColor Yellow
-    exit 0
+if (-not $Force -and -not $WhatIfPreference) {
+    Write-Host "`nWARNING: This renames the computer and requires a restart." -ForegroundColor Red
+    if ((Read-Host "Continue? (yes/no)") -ne "yes") {
+        Write-Host "Operation cancelled" -ForegroundColor Yellow
+        exit 0
+    }
 }
-
-# Rename the computer
-Write-Host "`nRenaming computer..." -ForegroundColor Yellow
 
 try {
-    if ($Domain) {
-        $credential = Get-Credential -Message "Enter domain credentials for $Domain"
-        Rename-Computer -NewName $newName -DomainCredential $credential -Force -PassThru -Verbose
-    }
-    else {
-        Rename-Computer -NewName $newName -Force -PassThru -Verbose
-    }
-    
-    Write-Host "`nComputer renamed successfully to: $newName" -ForegroundColor Green
-    Write-Host "A restart is required for changes to take effect." -ForegroundColor Yellow
-    
-    $restart = Read-Host "`nRestart now? (yes/no)"
-    if ($restart -eq "yes") {
-        Write-Host "Restarting in 10 seconds..." -ForegroundColor Red
-        Start-Sleep -Seconds 10
-        Restart-Computer -Force
+    if ($PSCmdlet.ShouldProcess($currentName, "Rename computer to $newName")) {
+        $renameParams = @{ NewName = $newName; Force = $true; ErrorAction = 'Stop' }
+        if ($Domain) {
+            $renameParams.DomainCredential = Get-Credential -Message "Domain credentials for $Domain"
+        }
+        Rename-Computer @renameParams
+        Write-Host "`nComputer renamed to $newName - restart required." -ForegroundColor Green
+
+        if ($Restart) {
+            Write-Host "Restarting in 10 seconds..." -ForegroundColor Yellow
+            Start-Sleep -Seconds 10
+            Restart-Computer -Force
+        }
     }
 }
 catch {
     Write-Error "Failed to rename computer: $_"
     exit 1
 }
+
+#endregion

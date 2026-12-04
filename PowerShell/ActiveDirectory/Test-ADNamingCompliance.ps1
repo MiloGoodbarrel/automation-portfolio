@@ -1,4 +1,4 @@
-################################################
+﻿################################################
 # Author: Luis Ramirez                         #
 # Created: 10-6-2022                           #
 # Updated: 1-22-2026                           #
@@ -42,7 +42,7 @@ param(
     [string]$ReportPath = ".\AD-Naming-Compliance-$(Get-Date -Format 'yyyyMMdd-HHmmss').html",
 
     [Parameter(Mandatory = $false)]
-    [string[]]$ElevatedPrefixes = @("SA", "DA", "GA", "PA", "EA", "ADMIN"),
+    [string[]]$ElevatedPrefixes = @("SA-", "DA-", "GA-", "PA-", "EA-", "ADMIN-"),
 
     [Parameter(Mandatory = $false)]
     [string[]]$ServiceAccountPrefixes = @("svc-", "service-", "app-"),

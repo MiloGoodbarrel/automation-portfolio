@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
 Get Azure AD Connect sync scheduler status.
 

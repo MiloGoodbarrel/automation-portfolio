@@ -1,4 +1,4 @@
-################################################
+﻿################################################
 # Author: Luis Ramirez                         #
 # Created: 12-9-2021                           #
 # Updated: 1-23-2026                           #
@@ -9,21 +9,22 @@
 
 .DESCRIPTION
     Scans installed software across endpoints and compares to license inventory.
-    
+
     Business Value:
     - Identifies license compliance risks (audit exposure)
     - Finds unused/wasted licenses (cost optimization)
     - Tracks software deployments
     - Enables license reclamation
-    
+
     Features:
-    - Scans computers via WMI/CIM
+    - Scans computers via PowerShell remoting (registry Uninstall keys - does NOT use
+      Win32_Product, which triggers MSI consistency checks/repairs on every package)
     - Compares to license inventory CSV
     - Identifies over-deployed software (compliance risk)
     - Identifies under-utilized licenses (waste)
     - Generates compliance dashboard
     - Calculates potential cost savings
-    
+
 .PARAMETER ComputerList
     Path to file with computer names (one per line)
 
@@ -41,12 +42,12 @@
 
 .EXAMPLE
     .\Get-SoftwareLicenseCompliance.ps1 -ComputerList "C:\Computers.txt" -LicenseInventoryPath "C:\Licenses.csv"
-    
+
     Audit all computers against license inventory.
 
 .EXAMPLE
     .\Get-SoftwareLicenseCompliance.ps1 -EmailTo "management@company.com,finance@company.com"
-    
+
     Send compliance report to management and finance.
 
 .NOTES
@@ -54,11 +55,14 @@
     ProductName,LicenseCount,PurchaseDate,AnnualCost,LicenseType
     "Microsoft Office 365 E3",500,2024-01-15,15000,Subscription
     "Adobe Acrobat Pro DC",100,2023-06-20,14999,Perpetual
-    
+
     Requirements:
-    - WMI/CIM access to target computers
+    - PowerShell remoting (WinRM) to target computers
     - Administrator permissions
-    - License inventory maintained
+    - License inventory maintained (the script exits if the CSV is missing)
+
+    Matching is name-based. Per-user subscriptions (e.g. Microsoft 365) are better
+    measured from license assignment data (see Cloud/EntraID/Get-M365LicenseReport.ps1).
 
 Author: Luis Ramirez
 #>
@@ -92,7 +96,7 @@ function Write-ComplianceLog {
         [ValidateSet("Info", "Warning", "Error", "Success")]
         [string]$Level = "Info"
     )
-    
+
     $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
     $color = switch ($Level) {
         "Success" { "Green" }
@@ -100,49 +104,24 @@ function Write-ComplianceLog {
         "Error" { "Red" }
         default { "White" }
     }
-    
+
     Write-Host "[$timestamp] [$Level] $Message" -ForegroundColor $color
 }
 
-function Get-InstalledSoftware {
-    param(
-        [string]$ComputerName
+# Runs on each target via Invoke-Command. Reads the Uninstall registry keys (64- and 32-bit),
+# which covers MSI and non-MSI installers (Click-to-Run Office, EXE installers, etc.).
+$inventoryScriptBlock = {
+    $paths = @(
+        "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*",
+        "HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*"
     )
-    
-    try {
-        # Try CIM first (faster)
-        $software = Get-CimInstance -ClassName Win32_Product -ComputerName $ComputerName -ErrorAction Stop |
-            Select-Object Name, Version, Vendor, InstallDate
-        
-        return $software
-    }
-    catch {
-        # Fall back to registry query
-        try {
-            $regPaths = @(
-                "SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall",
-                "SOFTWARE\\Wow6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall"
-            )
-            
-            $software = foreach ($path in $regPaths) {
-                Invoke-Command -ComputerName $ComputerName -ScriptBlock {
-                    param($regPath)
-                    Get-ItemProperty "HKLM:\$regPath\*" |
-                        Where-Object { $_.DisplayName } |
-                        Select-Object @{N = "Name"; E = { $_.DisplayName } },
-                        @{N = "Version"; E = { $_.DisplayVersion } },
-                        @{N = "Vendor"; E = { $_.Publisher } },
-                        @{N = "InstallDate"; E = { $_.InstallDate } }
-                } -ArgumentList $path -ErrorAction Stop
-            }
-            
-            return $software
-        }
-        catch {
-            Write-ComplianceLog "Failed to query $ComputerName : $_" -Level Error
-            return $null
-        }
-    }
+    Get-ItemProperty -Path $paths -ErrorAction SilentlyContinue |
+        Where-Object { $_.DisplayName -and -not $_.SystemComponent -and -not $_.ParentKeyName } |
+        Select-Object @{N = "Name"; E = { $_.DisplayName } },
+                      @{N = "Version"; E = { $_.DisplayVersion } },
+                      @{N = "Vendor"; E = { $_.Publisher } },
+                      @{N = "InstallDate"; E = { $_.InstallDate } } |
+        Sort-Object Name -Unique
 }
 
 function Compare-ProductName {
@@ -150,34 +129,36 @@ function Compare-ProductName {
         [string]$InstalledName,
         [string]$LicenseName
     )
-    
+
     # Fuzzy matching for product names
     $cleanInstalled = $InstalledName -replace '\s+', ' ' -replace '\d{4}', '' -replace '\(\d+-bit\)', '' -replace 'x64', '' -replace 'x86', ''
     $cleanLicense = $LicenseName -replace '\s+', ' ' -replace '\d{4}', '' -replace '\(\d+-bit\)', '' -replace 'x64', '' -replace 'x86', ''
-    
+
     # Exact match
     if ($cleanInstalled -eq $cleanLicense) {
         return $true
     }
-    
-    # Contains match
-    if ($cleanInstalled -like "*$cleanLicense*" -or $cleanLicense -like "*$cleanInstalled*") {
+
+    # Installed product name contains the licensed product name. (The reverse direction
+    # was removed: it made short names like "Zip" or "Microsoft" match unrelated licenses.)
+    if ($cleanInstalled -like ("*{0}*" -f [WildcardPattern]::Escape($cleanLicense.Trim()))) {
         return $true
     }
-    
+
     # Partial match (core words)
     $installedWords = $cleanInstalled -split '\s+' | Where-Object { $_.Length -gt 3 }
     $licenseWords = $cleanLicense -split '\s+' | Where-Object { $_.Length -gt 3 }
-    
+
     $matchCount = 0
     foreach ($word in $licenseWords) {
         if ($installedWords -contains $word) {
             $matchCount++
         }
     }
-    
-    # At least 60% of words match
-    return ($matchCount / $licenseWords.Count) -ge 0.6
+
+    # At least 60% of (significant) words match
+    if (@($licenseWords).Count -eq 0) { return $false }
+    return ($matchCount / @($licenseWords).Count) -ge 0.6
 }
 
 #endregion
@@ -203,35 +184,10 @@ if (-not (Test-Path $OutputPath)) {
 Write-ComplianceLog "Loading license inventory from $LicenseInventoryPath..." -Level Info
 
 if (-not (Test-Path $LicenseInventoryPath)) {
+    # Never report on made-up data - stop and tell the operator what the file must contain
     Write-ComplianceLog "License inventory file not found: $LicenseInventoryPath" -Level Error
-    Write-Host "`nCreating sample license inventory file...`n" -ForegroundColor Yellow
-    
-    $sampleLicenses = @(
-        [PSCustomObject]@{
-            ProductName  = "Microsoft Office 365 E3"
-            LicenseCount = 500
-            PurchaseDate = "2024-01-15"
-            AnnualCost   = 15000
-            LicenseType  = "Subscription"
-        }
-        [PSCustomObject]@{
-            ProductName  = "Adobe Acrobat Pro DC"
-            LicenseCount = 100
-            PurchaseDate = "2023-06-20"
-            AnnualCost   = 14999
-            LicenseType  = "Perpetual"
-        }
-        [PSCustomObject]@{
-            ProductName  = "WinZip"
-            LicenseCount = 250
-            PurchaseDate = "2023-03-10"
-            AnnualCost   = 8750
-            LicenseType  = "Perpetual"
-        }
-    )
-    
-    $sampleLicenses | Export-Csv -Path $LicenseInventoryPath -NoTypeInformation
-    Write-ComplianceLog "Sample inventory created. Please update with actual license data." -Level Warning
+    Write-Host "Create a CSV with columns: ProductName,LicenseCount,PurchaseDate,AnnualCost,LicenseType" -ForegroundColor Yellow
+    exit 1
 }
 
 $licenseInventory = Import-Csv -Path $LicenseInventoryPath
@@ -248,12 +204,12 @@ if ($ComputerList -and (Test-Path $ComputerList)) {
 }
 else {
     Write-ComplianceLog "Querying Active Directory for computers..." -Level Info
-    
+
     try {
         Import-Module ActiveDirectory -ErrorAction Stop
         $computers = Get-ADComputer -Filter { Enabled -eq $true -and OperatingSystem -like "*Windows*" } |
             Select-Object -ExpandProperty Name
-        
+
         Write-ComplianceLog "Found $($computers.Count) Windows computers in AD" -Level Success
     }
     catch {
@@ -273,69 +229,33 @@ $allInstalledSoftware = @()
 $scannedCount = 0
 $failedComputers = @()
 
-$jobs = @()
+# Skip unreachable machines quickly, then fan out with Invoke-Command's built-in throttling
+$reachable = @($computers | Where-Object { Test-Connection -ComputerName $_ -Count 1 -Quiet })
+$failedComputers += @($computers | Where-Object { $reachable -notcontains $_ })
 
-foreach ($computer in $computers) {
-    # Throttle concurrent jobs
-    while ((Get-Job -State Running).Count -ge $ThrottleLimit) {
-        Start-Sleep -Milliseconds 100
-    }
-    
-    $jobs += Start-Job -ScriptBlock {
-        param($comp, $funcDef)
-        
-        # Import function
-        Invoke-Expression $funcDef
-        
-        $result = @{
-            Computer = $comp
-            Software = $null
-            Success  = $false
-        }
-        
-        # Test connectivity
-        if (Test-Connection -ComputerName $comp -Count 1 -Quiet) {
-            $software = Get-InstalledSoftware -ComputerName $comp
-            
-            if ($software) {
-                $result.Software = $software
-                $result.Success = $true
-            }
-        }
-        
-        return $result
-    } -ArgumentList $computer, ${function:Get-InstalledSoftware}.ToString()
+$scanErrors = @()
+$scanOutput = @()
+if ($reachable.Count -gt 0) {
+    $scanOutput = @(Invoke-Command -ComputerName $reachable -ScriptBlock $inventoryScriptBlock `
+        -ThrottleLimit $ThrottleLimit -ErrorAction SilentlyContinue -ErrorVariable scanErrors)
 }
 
-# Wait for all jobs and collect results
-Write-Host "`nWaiting for scans to complete..."
-
-$results = $jobs | Wait-Job | Receive-Job
-
-foreach ($result in $results) {
-    if ($result.Success) {
-        foreach ($software in $result.Software) {
-            $allInstalledSoftware += [PSCustomObject]@{
-                ComputerName = $result.Computer
-                ProductName  = $software.Name
-                Version      = $software.Version
-                Vendor       = $software.Vendor
-                InstallDate  = $software.InstallDate
-            }
-        }
-        $scannedCount++
+foreach ($software in $scanOutput) {
+    $allInstalledSoftware += [PSCustomObject]@{
+        ComputerName = $software.PSComputerName
+        ProductName  = $software.Name
+        Version      = $software.Version
+        Vendor       = $software.Vendor
+        InstallDate  = $software.InstallDate
     }
-    else {
-        $failedComputers += $result.Computer
-    }
-    
-    # Progress indicator
-    $percentComplete = [math]::Round(($scannedCount / $computers.Count) * 100, 1)
-    Write-Progress -Activity "Scanning Computers" -Status "$scannedCount of $($computers.Count) completed ($percentComplete%)" -PercentComplete $percentComplete
 }
 
-# Cleanup jobs
-$jobs | Remove-Job -Force
+$respondedComputers = @($scanOutput | Select-Object -ExpandProperty PSComputerName -Unique)
+$scannedCount = $respondedComputers.Count
+$failedComputers += @($reachable | Where-Object { $respondedComputers -notcontains $_ })
+foreach ($err in $scanErrors) {
+    Write-ComplianceLog "Scan error on $($err.TargetObject): $($err.Exception.Message)" -Level Warning
+}
 
 Write-Progress -Activity "Scanning Computers" -Completed
 
@@ -352,34 +272,34 @@ $complianceResults = @()
 
 foreach ($license in $licenseInventory) {
     Write-ComplianceLog "Analyzing: $($license.ProductName)..." -Level Info
-    
+
     # Find all installations matching this license
     $installations = $allInstalledSoftware | Where-Object {
         Compare-ProductName -InstalledName $_.ProductName -LicenseName $license.ProductName
     }
-    
+
     $uniqueInstalls = ($installations | Select-Object -ExpandProperty ComputerName -Unique).Count
     $totalInstalls = $installations.Count
-    
+
     $licenseCount = [int]$license.LicenseCount
     $compliance = if ($uniqueInstalls -le $licenseCount) { "Compliant" }
     elseif ($uniqueInstalls -le ($licenseCount * 1.05)) { "Warning" }  # 5% grace
     else { "Over-Deployed" }
-    
+
     $utilizationPercent = if ($licenseCount -gt 0) {
         [math]::Round(($uniqueInstalls / $licenseCount) * 100, 1)
     }
     else { 0 }
-    
+
     $wastedLicenses = [math]::Max(0, $licenseCount - $uniqueInstalls)
     $shortfallLicenses = [math]::Max(0, $uniqueInstalls - $licenseCount)
-    
+
     # Calculate cost impact
     $annualCost = [double]$license.AnnualCost
     $costPerLicense = if ($licenseCount -gt 0) { $annualCost / $licenseCount } else { 0 }
     $wastedCost = $wastedLicenses * $costPerLicense
     $complianceRisk = $shortfallLicenses * $costPerLicense * 3  # Penalty typically 3x cost
-    
+
     $result = [PSCustomObject]@{
         Product             = $license.ProductName
         LicensesPurchased   = $licenseCount
@@ -395,16 +315,16 @@ foreach ($license in $licenseInventory) {
         LicenseType         = $license.LicenseType
         PurchaseDate        = $license.PurchaseDate
     }
-    
+
     $complianceResults += $result
-    
+
     # Log status
     $statusColor = switch ($compliance) {
         "Compliant" { "Success" }
         "Warning" { "Warning" }
         "Over-Deployed" { "Error" }
     }
-    
+
     Write-ComplianceLog "  Status: $compliance - $uniqueInstalls/$licenseCount used ($utilizationPercent%)" -Level $statusColor
 }
 
@@ -449,16 +369,16 @@ Write-ComplianceLog "Compliance risk exposure: `$$([math]::Round($totalComplianc
 
 if ($EmailTo) {
     Write-ComplianceLog "Sending email report..." -Level Info
-    
+
     $statusIcon = if ($overDeployedCount -eq 0 -and $totalWastedCost -lt 1000) { "✓" } else { "⚠️" }
-    
+
     $complianceTable = foreach ($item in ($complianceResults | Sort-Object Compliance -Descending)) {
         $rowColor = switch ($item.Compliance) {
             "Over-Deployed" { "#f8d7da" }
             "Warning" { "#fff3cd" }
             "Compliant" { "#d4edda" }
         }
-        
+
         "<tr style='background-color: $rowColor;'>
             <td>$($item.Product)</td>
             <td align='center'>$($item.LicensesPurchased)</td>
@@ -469,7 +389,7 @@ if ($EmailTo) {
             <td align='right'>`$$([math]::Round($item.ComplianceRisk, 2))</td>
         </tr>"
     }
-    
+
     $emailBody = @"
 <html>
 <body style="font-family: Arial, sans-serif;">
@@ -516,11 +436,11 @@ if ($EmailTo) {
 </body>
 </html>
 "@
-    
+
     Send-MailMessage -To $EmailTo -From "LicenseCompliance@company.com" `
         -Subject "License Compliance Report - $statusIcon $(Get-Date -Format 'yyyy-MM-dd')" `
         -Body $emailBody -BodyAsHtml -SmtpServer $SMTPServer -Attachments $reportPath
-    
+
     Write-ComplianceLog "Email sent to: $($EmailTo -join ', ')" -Level Success
 }
 

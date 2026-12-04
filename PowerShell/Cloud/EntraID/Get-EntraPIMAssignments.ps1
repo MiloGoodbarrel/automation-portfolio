@@ -1,4 +1,4 @@
-<#
+﻿<#
 Copyright (c) 2018-2026 Luis Ramirez. All rights reserved.
 GitHub: https://github.com/MiloGoodbarrel/automation-portfolio
 
@@ -36,7 +36,7 @@ Requires Microsoft.Graph modules and RoleManagement.Read.Directory permission.
 
 Author: Luis Ramirez
 #>
-#Requires -Modules Microsoft.Graph
+#Requires -Modules Microsoft.Graph.Authentication, Microsoft.Graph.Identity.Governance, Microsoft.Graph.Users
 
 [CmdletBinding()]
 param(

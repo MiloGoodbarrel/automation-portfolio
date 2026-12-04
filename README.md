@@ -1,7 +1,7 @@
 # IT Automation & Infrastructure Portfolio
 
-**Luis Ramirez**  
-*Systems Administrator | Infrastructure Engineer*  
+**Luis Ramirez**
+*Systems Administrator | Infrastructure Engineer*
 10+ Years Enterprise IT Experience
 
 ---
@@ -27,7 +27,7 @@ These scripts were written between **2018-2024** during my tenure managing heter
 
 ```
 automation-portfolio/
-├── PowerShell/              # Windows, AD, Microsoft 365/Entra automation (46 scripts)
+├── PowerShell/              # Windows, AD, Microsoft 365/Entra automation (45 scripts)
 │   ├── ActiveDirectory/     # User lifecycle, HRIS sync, AD health monitoring
 │   ├── Security/            # JIT admin access, lockout investigation, certificate monitoring
 │   ├── ComputerManagement/  # Capacity forecasting, file share management, patch orchestration
@@ -54,9 +54,12 @@ automation-portfolio/
 │   ├── Reporting/           # Service health monitoring with webhook alerts
 │   └── README.md
 │
-├── Terraform/               # AWS cloud infrastructure (21 files)
-    ├── modules/             # Reusable IaC modules (networking, security, auto-scaling, S3)
-    └── README.md
+├── Terraform/               # AWS cloud infrastructure (24 files)
+│   ├── modules/             # Reusable IaC modules (networking, security, auto-scaling, S3)
+│   └── README.md
+│
+├── tools/                   # Repo tooling (PowerShell 5.1/7 syntax checker used by CI)
+└── .github/workflows/       # Lint CI (PowerShell, Bash, Python, Terraform)
 
 ```
 
@@ -67,31 +70,34 @@ automation-portfolio/
 ### 1. **HRIS-to-Active Directory Sync** (PowerShell)
 **Business Impact:** Automated user lifecycle for large enterprise workforce, significantly reducing manual errors
 
-- 5-layer safety system prevents accidental deletions of service accounts
-- Validates against HR data before AD changes
-- Automatic recovery workflow for separated users
-- Compliance reporting for audit requirements
+- Creates new hires, updates title/department/manager, and processes separations
+- 5-layer safety system (exclusion list, delimited name prefixes, managed OUs,
+  SPN/adminCount checks, approval gate) keeps service and admin accounts untouched
+- Separations go to an approval report and are disabled only with `-ApproveSeparations`
+- Aborts before any change if an export would separate more than 5% of accounts;
+  employees missing from the export are reported, never auto-disabled
+- `-WhatIf` support, action/approval CSVs and email reports for audit
 
-**Files:** `PowerShell/ActiveDirectory/Sync-HRIStoActiveDirectory.ps1`
+**Files:** `PowerShell/ActiveDirectory/HRIS-Sync/Sync-HRIStoActiveDirectory.ps1`
 
 ---
 
 ### 2. **Zero-Trust JIT Admin Access** (PowerShell)
 **Business Impact:** Eliminated standing admin privileges, improved security posture for SOC2 compliance
 
-- Time-limited admin access (max 8 hours, auto-revoke)
-- Approval workflow with help desk verification codes
-- CloudWatch-style audit logging
-- Email notifications to security team
+- Time-limited AD group membership (max 8 hours, auto-revoke)
+- Two-approver workflow; approvers must belong to an approver group, the approver
+  identity comes from the logged-on account, and requesters cannot approve themselves
+- Audit logging and email notifications to requester and approvers
 
-**Files:** `PowerShell/Security/Request-JITAdminAccess.ps1`, `Grant-AdminAccessCode.ps1`, `Revoke-ExpiredAdminAccess.ps1`
+**Files:** `PowerShell/Security/Request-JITAdminAccess.ps1`, `Approve-AdminAccessRequest.ps1`, `Revoke-ExpiredAdminAccess.ps1`
 
 ---
 
 ### 3. **Black Friday E-Commerce Infrastructure** (Terraform)
 **Business Impact:** Handled heavy traffic loads during peak sales periods, maintaining uptime while reducing operational costs
 
-- Auto-scaling web tier (4-50 instances based on load)
+- Auto-scaling web tier (4-50 instances based on load) on Amazon Linux 2023
 - Multi-AZ high availability across 3 availability zones
 - WAF protection against DDoS attacks (blocked thousands of malicious requests)
 - CloudFront CDN + ElastiCache for performance
@@ -103,12 +109,14 @@ automation-portfolio/
 ### 4. **macOS Temporary Admin Access** (Bash/JAMF)
 **Business Impact:** Self-service admin access with help desk verification, automatic revocation for security
 
-- User requests via Self Service (JAMF Pro)
-- Help desk generates verification code
-- Admin rights granted only with valid code
-- Automatic revocation for security
+- User requests via Self Service (JAMF Pro); the Mac shows a random code
+- Help desk returns an HMAC-SHA256 response derived from a per-device key
+  (master secret never leaves the help desk; no secrets in the scripts)
+- Revocation is enforced by a LaunchDaemon, so it survives reboots or a killed policy
+- Windows equivalent: `PowerShell/Security/Request-AdminAccessVerification.ps1`
 
-**Files:** `Bash/Security/request-temp-admin-access.sh`, `grant-admin-access.sh`
+**Files:** `Bash/Security/request-temp-admin-access.sh`, `grant-admin-access.sh`,
+`PowerShell/Security/Request-AdminAccessVerification.ps1`, `Grant-AdminAccessCode.ps1`
 
 ---
 
@@ -129,11 +137,12 @@ automation-portfolio/
 **Business Impact:** Streamlined production patching workflow, reducing maintenance window duration and manual errors
 
 - Server-specific service dependency management
-- Pre-patch validation (connectivity, backups, service states)
+- Pre-patch validation (connectivity, service states)
 - Graceful service shutdown with configurable ordering
-- Automated post-patch service restoration
-- Email notifications and comprehensive logging
-- Rollback capability for failed operations
+- WSUS installs run as a SYSTEM scheduled task on each server (the Windows Update
+  API refuses remote sessions), with per-server results and automatic reboots
+- Optional WSUS approval for a target group (`-AutoApprove`)
+- Automated post-patch service restoration, email notifications and logging
 
 **Files:** `PowerShell/ComputerManagement/Invoke-PatchTuesdayOrchestration.ps1`
 
@@ -170,11 +179,11 @@ automation-portfolio/
 
 | Platform | Languages | Key Technologies |
 |----------|-----------|------------------|
-| **Windows** | PowerShell 5.1, PowerShell 7+ | Active Directory, Group Policy, SCCM, WMI, Event Logs |
+| **Windows** | PowerShell 5.1, PowerShell 7+ | Active Directory, Group Policy, CIM, Microsoft Graph, Event Logs |
 | **macOS** | Bash | JAMF Pro, system_profiler, dscl, defaults, Homebrew |
-| **Cross-Platform** | Python 3.7+ | platform module, subprocess, ldap3, requests |
+| **Cross-Platform** | Python 3.8+ | platform, subprocess, winreg, ldap3, requests |
 | **Cloud** | Terraform (HCL) | AWS (VPC, EC2, RDS, ALB, CloudFront, WAF, ElastiCache) |
-| **Tools** | Git, VS Code, PowerShell ISE | JSON/CSV parsing, REST APIs, SSH/WinRM |
+| **Tools** | Git, VS Code, GitHub Actions | PSScriptAnalyzer, ShellCheck, ruff, JSON/CSV, REST APIs, WinRM |
 
 ---
 
@@ -224,6 +233,39 @@ Each technology folder contains a detailed README with:
 
 3. **Read the README** in each folder for specific instructions
 
+### ✅ Continuous Integration
+
+`.github/workflows/lint.yml` runs on every push and pull request:
+
+- **PowerShell** - every `.ps1` is parsed under both Windows PowerShell 5.1 and
+  PowerShell 7 (`tools/Test-PowerShellSyntax.ps1`, which also flags BOM-less files
+  with non-ASCII characters), then PSScriptAnalyzer (`PSScriptAnalyzerSettings.psd1`)
+- **Bash** - `bash -n` and ShellCheck
+- **Python** - ruff and `compileall`
+- **Terraform** - `terraform fmt` and `terraform validate`
+
+### 🔧 December 2026 Review
+
+A full review of every script found and fixed problems that kept several from
+running or made them report wrong results. Highlights:
+
+- **Compatibility:** 12 PowerShell scripts failed to parse in Windows PowerShell 5.1
+  (UTF-8 without BOM); three Cloud scripts used Bash-style line continuation; several
+  macOS scripts relied on tools Apple removed (`airport`) or WMIC-era Windows tooling
+- **Security:** the temporary-admin "password" was simple public arithmetic - replaced
+  with HMAC-SHA256 per-device keys and reboot-proof revocation; hardcoded credentials
+  removed; JIT approvals can no longer be self-approved or faked; service-account
+  rotation escrows each new password before changing AD
+- **Correctness:** prefix matching no longer treats "Sarah"/"Daniel" as admin accounts;
+  AD health, license, backup, file-share, lockout and patching scripts fixed;
+  HRIS sync and computer rename rewritten
+- **Infrastructure:** Amazon Linux 2023, pinned Redis engine, working CloudFront origin,
+  provider version pinning, hardened static-assets bucket
+- **CI:** lint workflow added so these classes of bug are caught automatically
+
+Scripts that need a live AD domain, Mac fleet, Microsoft 365 tenant or AWS account
+were reviewed and syntax-checked but not executed end to end - test before use.
+
 ### ⚠️ Production Use
 
 These scripts are **portfolio examples** demonstrating real-world automation patterns. Before deploying in production:
@@ -240,11 +282,11 @@ These scripts are **portfolio examples** demonstrating real-world automation pat
 
 | Category | Script Count | Date Range | Lines of Code |
 |----------|--------------|------------|---------------|
-| PowerShell | 46 scripts | 2018-2026 | ~6,800 LOC |
-| Bash | 23 scripts | 2019-2026 | ~2,100 LOC |
-| Python | 4 scripts | 2020-2026 | ~2,000 LOC |
-| Terraform | 21 files | 2019-2026 | ~2,150 LOC |
-| **Total** | **94 files** | **2018-2026** | **~13,050 LOC** |
+| PowerShell | 45 scripts | 2018-2026 | ~12,300 lines |
+| Bash | 23 scripts | 2019-2026 | ~2,800 lines |
+| Python | 4 scripts | 2020-2026 | ~1,700 lines |
+| Terraform | 24 files | 2019-2026 | ~2,200 lines |
+| **Total** | **96 files** | **2018-2026** | **~19,000 lines** |
 
 ---
 
@@ -277,11 +319,13 @@ This portfolio is shared for **educational and demonstration purposes**. The scr
 
 ## 🙏 Acknowledgments
 
-- **AI Tools Used:** GitHub Copilot, ChatGPT (for code cleanup, documentation enhancement, and modernization)
+- **AI Tools Used:** GitHub Copilot, ChatGPT (code cleanup, documentation, modernization);
+  Claude (December 2026 code review, fixes and CI)
+- **Third-party code:** `Set-ADAccountasLocalAdministrator.ps1` is by Jaap Brasser (credited in the script)
 - **Community:** PowerShell Gallery, Terraform Registry, Stack Overflow, Reddit r/sysadmin
 - **Inspiration:** Real-world business problems and the amazing IT community
 
 ---
 
-*Last Updated: January 2026*  
+*Last Updated: December 2026*
 *Portfolio represents work completed between 2018-2024, updated and documented in 2026*

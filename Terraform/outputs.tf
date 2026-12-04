@@ -38,7 +38,7 @@ output "autoscaling_group_name" {
 
 output "static_assets_bucket" {
   description = "S3 bucket for static assets"
-  value       = aws_s3_bucket.static_assets.bucket
+  value       = module.static_assets.bucket_id
 }
 
 output "waf_web_acl_id" {

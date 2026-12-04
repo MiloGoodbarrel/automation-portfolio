@@ -5,7 +5,7 @@
 # Created: 10-12-2019                          #
 # Updated: 1-23-2026                           #
 ################################################
-# 
+#
 # NAME
 #   create-macos-iso.sh
 #
@@ -37,5 +37,5 @@ sleep 3
 hdiutil convert /tmp/High\ Sierra.dmg -format UDTO -o /tmp/High\ Sierra.cdr
 #hdiutil detach "/Volumes/Install macOS High\ Sierra"
 sleep 3
-mv /tmp/High\ Sierra.iso.cdr ~/Desktop/High\ Sierra.iso
+mv /tmp/High\ Sierra.cdr ~/Desktop/High\ Sierra.iso
 #rm /tmp/High\ Sierra.dmg

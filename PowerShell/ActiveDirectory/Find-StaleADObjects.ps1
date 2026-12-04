@@ -1,4 +1,4 @@
-################################################
+﻿################################################
 # Author: Luis Ramirez                         #
 # Created: 6-19-2018                           #
 # Updated: 1-23-2026                           #
@@ -42,7 +42,7 @@
     Path for CSV export
 
 .PARAMETER DryRun
-    Show what would be found without taking action (default: true)
+    Informational only - this script never modifies AD (it only reports and exports).
 
 .EXAMPLE
     .\Find-StaleADObjects.ps1 -ObjectType Computer -InactiveDays 90
@@ -87,7 +87,7 @@ param(
     [string[]]$ExcludeComputerPatterns = @("DC*", "*-SRV-*", "*-SQL-*", "*-EXCH-*"),
 
     [Parameter(Mandatory = $false)]
-    [string[]]$ExcludeUserPatterns = @("svc-*", "SA*", "DA*", "GA*", "PA*", "template_*", "admin*"),
+    [string[]]$ExcludeUserPatterns = @("svc-*", "SA-*", "DA-*", "GA-*", "PA-*", "EA-*", "ADMIN-*", "template_*"),
 
     [Parameter(Mandatory = $false)]
     [string]$ExportPath = ".\Stale-ADObjects-$(Get-Date -Format 'yyyyMMdd-HHmmss').csv",
@@ -143,9 +143,11 @@ function Test-ExcludedObject {
         }
     }
     
-    # Check name pattern exclusions
+    # Check name pattern exclusions against the account name (not the display name,
+    # otherwise "SA-*" style patterns would be compared to "Sarah Adams").
+    $nameToTest = if ($ADObject.SamAccountName) { $ADObject.SamAccountName.TrimEnd('$') } else { $ADObject.Name }
     foreach ($pattern in $Patterns) {
-        if ($ADObject.Name -like $pattern) {
+        if ($nameToTest -like $pattern) {
             return $true, "Matches excluded pattern: $pattern"
         }
     }

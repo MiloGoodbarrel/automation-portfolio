@@ -1,4 +1,4 @@
-################################################
+﻿################################################
 # Author: Luis Ramirez                         #
 # Created: 1-14-2021                           #
 # Updated: 1-23-2026                           #
@@ -16,12 +16,11 @@
     - DNS zone health and record validation
     - SYSVOL and NETLOGON share replication
     - Group Policy replication status
-    - Active Directory database size and fragmentation
     - Tombstone lifetime warnings
     - Password policy compliance
     - Time synchronization across DCs
     - Critical service status
-    - Event log errors (last 24 hours)
+    - Event log errors (last 24 hours, with -IncludeDetailedLogs)
     
     Outputs:
     - Color-coded console summary
@@ -123,12 +122,13 @@ function Test-ServiceHealth {
     
     foreach ($service in $Services) {
         try {
-            $svc = Get-Service -Name $service -ComputerName $ComputerName -ErrorAction Stop
+            $svc = Get-CimInstance -ClassName Win32_Service -ComputerName $ComputerName -Filter "Name='$service'" -ErrorAction Stop
+            if (-not $svc) { throw "Service '$service' not found" }
             $results += [PSCustomObject]@{
                 Service = $service
-                Status = $svc.Status
-                StartType = $svc.StartType
-                IsHealthy = ($svc.Status -eq 'Running')
+                Status = $svc.State
+                StartType = $svc.StartMode
+                IsHealthy = ($svc.State -eq 'Running')
             }
         }
         catch {
@@ -246,6 +246,10 @@ foreach ($dc in $allDCs) {
 $healthReport.Summary.TotalDCs = $allDCs.Count
 $healthReport.Summary.ReachableDCs = ($healthReport.DomainControllers | Where-Object { $_.IsReachable }).Count
 $healthReport.Summary.UnreachableDCs = $healthReport.Summary.TotalDCs - $healthReport.Summary.ReachableDCs
+
+# ADDomainController objects have no IsReachable property - derive the reachable set from our results
+$reachableNames = @($healthReport.DomainControllers | Where-Object { $_.IsReachable } | ForEach-Object { $_.Name })
+$reachableDCs = @($allDCs | Where-Object { $reachableNames -contains $_.HostName })
 
 #endregion
 
@@ -366,7 +370,7 @@ foreach ($dc in $allDCs | Where-Object { $_.IsGlobalCatalog }) {
 
 Write-HealthLog "`nChecking SYSVOL replication..." -Level Info
 
-foreach ($dc in $allDCs | Where-Object { $_.IsReachable }) {
+foreach ($dc in $reachableDCs) {
     try {
         $sysvolPath = "\\$($dc.HostName)\SYSVOL"
         if (Test-Path $sysvolPath) {
@@ -397,7 +401,8 @@ try {
     $unlinkedGPOs = @()
     
     foreach ($gpo in $allGPOs) {
-        $links = $gpo | Select-Object -ExpandProperty Links
+        $gpoXml = [xml](Get-GPOReport -Guid $gpo.Id -ReportType Xml)
+        $links = $gpoXml.GPO.LinksTo
         if (-not $links) {
             $unlinkedGPOs += $gpo
         }
@@ -497,7 +502,7 @@ Write-HealthLog "`nChecking time synchronization..." -Level Info
 $pdcEmulator = $domain.PDCEmulator
 Write-HealthLog "  PDC Emulator: $pdcEmulator" -Level Info
 
-foreach ($dc in $allDCs | Where-Object { $_.IsReachable -and $_.HostName -ne $pdcEmulator }) {
+foreach ($dc in $reachableDCs | Where-Object { $_.HostName -ne $pdcEmulator }) {
     try {
         $dcTime = Invoke-Command -ComputerName $dc.HostName -ScriptBlock { Get-Date } -ErrorAction Stop
         $pdcTime = Invoke-Command -ComputerName $pdcEmulator -ScriptBlock { Get-Date } -ErrorAction Stop
@@ -572,6 +577,41 @@ if ($healthReport.Issues.Count -eq 0 -and $healthReport.Warnings.Count -eq 0) {
 #endregion
 
 #region Export HTML Report
+
+if ($IncludeDetailedLogs) {
+    Write-HealthLog "`nChecking event logs (last 24 hours)..." -Level Info
+    $eventStart = (Get-Date).AddHours(-24)
+    foreach ($dc in $reachableDCs) {
+        foreach ($logName in @("Directory Service", "DFS Replication", "System")) {
+            try {
+                $errors = @(Get-WinEvent -ComputerName $dc.HostName -FilterHashtable @{
+                    LogName = $logName; Level = 1, 2; StartTime = $eventStart
+                } -ErrorAction Stop)
+            }
+            catch [System.Exception] {
+                if ($_.Exception.Message -match "No events were found") { $errors = @() }
+                else { Write-HealthLog "  Could not read $logName on $($dc.HostName): $_" -Level Warning; continue }
+            }
+            if ($errors.Count -gt 0) {
+                $warning = "$($errors.Count) error/critical event(s) in '$logName' on $($dc.HostName)"
+                $healthReport.Warnings += $warning
+                Write-HealthLog "  [!] $warning" -Level Warning
+            }
+        }
+    }
+}
+
+# CSV summary row for trending
+[PSCustomObject]@{
+    Timestamp      = $healthReport.Timestamp
+    Domain         = $domain.DNSRoot
+    OverallHealth  = $healthReport.OverallHealth
+    TotalDCs       = $healthReport.Summary.TotalDCs
+    UnreachableDCs = $healthReport.Summary.UnreachableDCs
+    Issues         = $healthReport.Issues.Count
+    Warnings       = $healthReport.Warnings.Count
+} | Export-Csv -Path $ExportCSV -NoTypeInformation -Append
+Write-HealthLog "Summary appended to: $ExportCSV" -Level Info
 
 Write-HealthLog "`nGenerating HTML report..." -Level Info
 

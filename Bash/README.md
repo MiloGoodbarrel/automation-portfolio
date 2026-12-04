@@ -2,8 +2,8 @@
 
 Enterprise macOS management scripts for JAMF Pro deployment.
 
-**Last Updated:** January 25, 2026  
-**Compatibility:** macOS Ventura (13.x) - Sequoia (15.x)  
+**Last Updated:** January 25, 2026
+**Compatibility:** macOS Ventura (13.x) - Sequoia (15.x)
 **Legacy Support:** Monterey (12.x) and earlier
 
 ## Author
@@ -19,9 +19,9 @@ Collection of Bash scripts for macOS device management, primarily deployed via J
 ### Security/
 Security and access control scripts
 - `grant-admin-access.sh` - IT-assisted admin access grants
-- `request-temp-admin-access.sh` - User self-service temporary admin access (3-minute expiration)
+- `request-temp-admin-access.sh` - User self-service temporary admin access (configurable duration, LaunchDaemon-enforced revocation)
 - `check-filevault-status.sh` - FileVault 2 encryption status validation *(Updated 2026-01-25)*
-- `remove-temp-admin.sh` - Revoke temporary administrator rights
+- Revocation is built into `request-temp-admin-access.sh` (LaunchDaemon at `/Library/LaunchDaemons/com.company.tempadmin.revoke.plist`)
 - **NEW** `Audit-TCC-Permissions.sh` - Privacy permission compliance auditing (Full Disk Access, Screen Recording, etc.)
 - **NEW** `Verify-FileVault-Escrow.sh` - Verifies FileVault is enabled and PRK exists (escrow validated in MDM)
 
@@ -120,8 +120,9 @@ Two-factor admin access scripts prevent permanent local admin accounts:
 - User requests access via Self Service
 - System generates random verification code
 - User calls help desk with code
-- Help desk provides algorithmic password
-- Access automatically revokes after 3 minutes
+- Help desk returns an HMAC-SHA256 response code (per-device key, master secret
+  held only by the help desk)
+- Access is revoked automatically by a LaunchDaemon (survives reboots)
 - All activity logged for audit compliance
 
 ### Automated Geolocation Configuration
@@ -188,19 +189,19 @@ Deploy via JAMF policies for automatic execution:
 
 ### Grant Admin Access (Help Desk)
 ```bash
-sudo bash grant-admin-access.sh
-# Prompts for username and passcode
-# Generates algorithmic password
-# Logs transaction
+./grant-admin-access.sh
+# Prompts for the computer name and code shown on the user's screen
+# Master secret comes from the keychain (service "TempAdminMaster") or a hidden prompt
+# Prints the response code and logs the transaction
+./grant-admin-access.sh --device-key LAPTOP-0042   # device key to deploy via MDM
 ```
 
 ### Request Temp Admin (User Self-Service)
 ```bash
-sudo bash request-temp-admin-access.sh
-# Shows verification code
-# User calls help desk
-# Enters password
-# Access expires after 3 minutes
+# Jamf Self Service policy (runs as root); $4 = minutes (default 15)
+# Requires /Library/Application Support/TempAdmin/device.key (root 0600, from MDM)
+# Shows computer name + random code, verifies the help desk's response,
+# grants admin and installs a LaunchDaemon that revokes it at expiry
 ```
 
 ### Configure NTP/Timezone (Updated for Ventura+)

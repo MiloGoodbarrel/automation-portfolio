@@ -1,4 +1,4 @@
-<#
+﻿<#
 Copyright (c) 2018-2026 Luis Ramirez. All rights reserved.
 GitHub: https://github.com/MiloGoodbarrel/automation-portfolio
 
@@ -17,11 +17,12 @@ Get-EntraMFARegistrationReport.ps1
 
 .NOTES
 Author: Luis Ramirez
-Requires Microsoft.Graph module with Reports.Read.All.
+Requires Microsoft.Graph.Reports with AuditLog.Read.All and Reports.Read.All,
+and an Entra ID P1/P2 license (userRegistrationDetails is a premium report).
 
 Author: Luis Ramirez
 #>
-#Requires -Modules Microsoft.Graph
+#Requires -Modules Microsoft.Graph.Authentication, Microsoft.Graph.Reports
 
 [CmdletBinding()]
 param(
@@ -30,10 +31,10 @@ param(
 )
 
 if ($Connect) {
-    Connect-MgGraph -Scopes "Reports.Read.All"
+    Connect-MgGraph -Scopes "AuditLog.Read.All", "Reports.Read.All"
 }
 
-Get-MgReportAuthenticationMethodsUserRegistrationDetail -All | Select-Object \
+Get-MgReportAuthenticationMethodsUserRegistrationDetail -All | Select-Object `
     UserDisplayName,
     UserPrincipalName,
     IsMfaRegistered,

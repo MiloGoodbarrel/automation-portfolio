@@ -1,4 +1,4 @@
-<#
+﻿<#
 Copyright (c) 2018-2026 Luis Ramirez. All rights reserved.
 GitHub: https://github.com/MiloGoodbarrel/automation-portfolio
 
@@ -21,7 +21,7 @@ Requires Microsoft.Graph module with DeviceManagementManagedDevices.Read.All.
 
 Author: Luis Ramirez
 #>
-#Requires -Modules Microsoft.Graph
+#Requires -Modules Microsoft.Graph.Authentication, Microsoft.Graph.DeviceManagement
 
 [CmdletBinding()]
 param(
@@ -33,7 +33,7 @@ if ($Connect) {
     Connect-MgGraph -Scopes "DeviceManagementManagedDevices.Read.All"
 }
 
-Get-MgDeviceManagementManagedDevice -All | Select-Object \
+Get-MgDeviceManagementManagedDevice -All | Select-Object `
     DeviceName,
     UserPrincipalName,
     OperatingSystem,

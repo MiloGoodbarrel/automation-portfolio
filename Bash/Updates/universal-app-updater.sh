@@ -3,9 +3,9 @@
 ################################################
 # Author: Luis Ramirez                         #
 # Created: 8-5-2019                            #
-# Updated: 1-23-2026                           #
+# Updated: 12-4-2026                           #
 ################################################
-# 
+#
 # NAME
 #   universal-app-updater.sh
 #
@@ -16,183 +16,143 @@
 #
 # USAGE
 #   Via JAMF Pro policy with parameters:
-#   Parameter 4: Application path (e.g., /Applications/AppName.app)
-#   Parameter 5: Icon name (e.g., AppIcon)
-#   Parameter 6: Download URL
+#   Parameter 4: Application path (e.g., /Applications/Firefox.app)
+#   Parameter 5: Icon name inside Contents/Resources (e.g., firefox) - optional
+#   Parameter 6: Download URL (DMG, ZIP or PKG). Optional for the built-in
+#                vendor URLs below (Firefox, Microsoft Teams).
 #
 # NOTES
-#   - Prompts user if app is running
-#   - Allows postponement of updates
-#   - Uses jamfHelper for UI dialogs
-#   - Supports DMG and PKG installers
+#   - Prompts user if app is running; allows postponement
+#   - Downloads and VERIFIES the new version (code signature / Gatekeeper) BEFORE
+#     touching the installed app - a failed download never leaves the user without it
+#   - Supports DMG (app or pkg inside), ZIP (app or pkg inside) and PKG
+#   - Relaunches the app as the logged-in user if it was running
+#
+# EXIT CODES
+#   0 - Updated, or user postponed
+#   1 - Bad parameters / download failed
+#   2 - Verification failed (unsigned / rejected by Gatekeeper)
+#   3 - Install failed
 #
 
-loggedInUser=$(/bin/ls -l /dev/console | /usr/bin/awk '{ print $3 }')
-
-
-# -------------------------------------------------------------------------------------
-
-# USER DESIGNATED VARIABLES TO ALTER VIA JAMF PARAMETERS
-# ADD APP DIRECTORY
-# 	Example: app_path="/Applications/$AppLNCH"
-# ADD THE DIRECT DOWNLOAD LINK FOR YOUR APP HERE:
-# 	Example: DownloadURL="https://dl.google.com/chrome/mac/stable/googlechrome.dmg"
-
-app_Path="${4}"
+app_path="${4%/}"
 icns="${5}"
-DownloadURL="${6}"
-
-# FIXED VARIABLES DETERMINED BY SCRIPT
-# ADD APP LAUNCHER FILE
-# 	Example: APPFile="Google Chrome.app"
-AppUIIcon=""$app_Path"/Contents/Resources/'$icns'.icns"
-app_name="$(echo "$app_Path" | sed -e 's#/$##' -e 's/\.app$//' | /usr/bin/awk '{ gsub("^/Applications/",""); gsub(/.app*/,""); print $0}')"
-PROCESS=$app_name
-#Add Dialogue INFORMATION
+download_url="${6}"
 
 jamfHelper="/Library/Application Support/JAMF/bin/jamfHelper.app/Contents/MacOS/jamfHelper"
+logged_in_user=$(stat -f "%Su" /dev/console)
+logged_in_uid=$(id -u "$logged_in_user" 2>/dev/null)
 
-CloseToUpdate="$app_name is open and needs to close prior to updating application."
-
-PostponeUpdate="Please open $app_name app in the Jamf Self Service when ready to proceed with update."
-
-AppUIIcon=""$app_Path"/Contents/Resources/"$icns".icns"
-
-# -------------------------------------------------------------------------------------
-
-# CHECK FOR IF APP IS INSTALLED ON SYSTEM
-AppCheck(){
-	if [[  -e "$app_Path" ]]; then 
-		echo "$app_name is already installed"
-		installed=True
-		number=$(ps aux | grep -v grep | grep -ci "$PROCESS")
-	fi
-		
-}	
-		
-# Checks if App is running
-RunCheck(){
-	if [ "$number" -gt "0" ]; then
-		dialog="$("$jamfHelper" -windowType utility -icon "$AppUIIcon" -title "$Name Needs to update" -description "$CloseToUpdate" -button1 "Proceed" -button2 "Not Now" -cancelButton 2 -defaultButton 1 )"
-		if [ "$dialog" != 2 ];  then
-			
-			killall "$PROCESS" 
-			
-			rm -rf "$app_Path" 
-			# LEAVE THIS CODE ALONE:
-			
-			# Create directory /tmp/jamf, continue if directory already exists
-			mkdir /tmp/jamf || :
-			
-			# Change directory to /tmp/jamf
-			cd /tmp/jamf
-		else
-			"$jamfHelper" -windowType utility -icon "$AppUIIcon" -title "$Name Needs to update" -description "$PostponeUpdate" -button1 "OK" -defaultButton 1
-			exit 0
-		fi
-	else
-		rm -rf "$app_Path"		
-		# LEAVE THIS CODE ALONE:
-		
-		# Create directory /tmp/jamf, continue if directory already exists
-		mkdir /tmp/jamf || :
-		
-		# Change directory to /tmp/jamf
-		cd /tmp/jamf
-	
-	fi
-}
-		
-TeamsDownloader(){
-	echo "downloading Microsoft Teams"
-	
-	TeamsURL="https://teams.microsoft.com/downloads/DesktopUrl?env=production&plat=osx&arch=64"
-	
-	## Get the actual download URL
-	DownloadURL=$(curl -s "$TeamsURL")
-	
-	## Extract the DMG Name from the path
-	DMGName="${DownloadURL##*/}"
-	
-	## Download the DMG into /tmp/
-	curl -s "$DownloadURL" -o "/tmp/jamf/$DMGName"
-}
-
-FirefoxDownloader(){
-	echo "Downloading Firefox"
-	
-	FirefoxURL=https://download.mozilla.org/\?product\=firefox-latest\&os\=osx\&lang\=en-US
-	
-	DownloadURL=$(curl -l $FirefoxURL | grep -Eo "(http|https)://[a-zA-Z0-9./?=_%:-]*" )
-	
-	curl $DownloadURL -O -L
-}
-
-		
-DownloadApp(){
-		if [ "$app_name" = "Microsoft Teams" ]; then
-			TeamsDownloader
-		elif [ "$app_name" = "Firefox" ]; then
-			FirefoxDownloader
-		elif [ "$app_name" = "Zscaler" ];then
-			ZscalerDownloader
-		else
-			curl $DownloadURL -O -L
-		fi
-}
-
-FileExtractor(){
-	if [ -e /tmp/jamf/*.dmg ]; then
-		echo " "
-		echo $(ls /tmp/jamf/)
-		echo "file is a DMG"
-		hdiutil attach /tmp/jamf/*.dmg -nobrowse -noverify -mountpoint /tmp/jamf/mount
-		cp -pPR /tmp/jamf/mount/*.app /Applications
-		hdiutil detach /tmp/jamf/mount
-	elif [ -e /tmp/jamf/*.zip ]; then
-		echo $(ls /tmp/jamf/)
-		unzip /tmp/jamf/* -d tmp/jamf/mount
-		if [ -e /tmp/jamf/mount/*.dmg ]; then
-			echo " "
-			echo $(ls /tmp/jamf/mount/)
-			echo "file is a DMG"
-			hdiutil attach /tmp/jamf/*.dmg -nobrowse -noverify -mountpoint /tmp/jamf/mount
-			cp -pPR /tmp/jamf/mount/*.app /Applications
-			hdiutil detach /tmp/jamf/mount
-		else 
-			echo " "
-			PKG=$(ls /tmp/jamf/mount/)
-			echo $(ls /tmp/jamf/mount/)
-			echo $PKG
-			echo "file is a PKG"
-			installer -pkg /tmp/jamf/mount/"$PKG" -target /
-		fi
-	else 
-		echo " "
-		PKG=$(ls /tmp/jamf/)
-		echo $(ls /tmp/jamf/)
-		echo $PKG
-		echo "file is a PKG"
-		installer -pkg /tmp/jamf/"$PKG" -target /
-	fi
-	rm -r /tmp/jamf
-	open -a "$PROCESS"
-}
-
-
-AppCheck
-if [ $installed = True ]; then
-	RunCheck
-	DownloadApp 
-	FileExtractor
-else
-# Create directory /tmp/jamf, continue if directory already exists
-		mkdir /tmp/jamf || :
-		
-		# Change directory to /tmp/jamf
-		cd /tmp/jamf
-
-	DownloadApp 
-	FileExtractor
+if [ -z "$app_path" ] || [[ "$app_path" != *.app ]]; then
+    echo "ERROR: Parameter 4 must be an application path ending in .app"
+    exit 1
 fi
-	
+
+app_name=$(basename "$app_path" .app)
+
+# Vendor "latest" URLs for apps whose links are not static
+if [ -z "$download_url" ]; then
+    case "$app_name" in
+        "Firefox")         download_url="https://download.mozilla.org/?product=firefox-latest-ssl&os=osx&lang=en-US" ;;
+        "Microsoft Teams") download_url="https://go.microsoft.com/fwlink/?linkid=2249065" ;;  # new Teams (pkg)
+        *) echo "ERROR: Parameter 6 (download URL) is required for $app_name"; exit 1 ;;
+    esac
+fi
+
+icon="/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericApplicationIcon.icns"
+[ -n "$icns" ] && [ -f "$app_path/Contents/Resources/$icns.icns" ] && icon="$app_path/Contents/Resources/$icns.icns"
+
+work_dir=$(mktemp -d /private/tmp/app-updater.XXXXXX)
+mount_point="$work_dir/mnt"
+cleanup() {
+    [ -d "$mount_point" ] && hdiutil detach "$mount_point" -quiet -force 2>/dev/null
+    rm -rf "$work_dir"
+}
+trap cleanup EXIT
+
+# ---------- Is the app running? ----------
+was_running=false
+if [ -d "$app_path" ]; then
+    executable=$(defaults read "$app_path/Contents/Info" CFBundleExecutable 2>/dev/null)
+    if [ -n "$executable" ] && pgrep -x "$executable" >/dev/null; then
+        was_running=true
+        choice=$("$jamfHelper" -windowType utility -icon "$icon" -title "$app_name needs to update" \
+            -description "$app_name is open and needs to close before it can be updated." \
+            -button1 "Update Now" -button2 "Not Now" -defaultButton 1 -cancelButton 2)
+        if [ "$choice" != "0" ]; then
+            "$jamfHelper" -windowType utility -icon "$icon" -title "$app_name update postponed" \
+                -description "Open Self Service when you are ready to update $app_name." -button1 "OK" -defaultButton 1
+            echo "User postponed update"
+            exit 0
+        fi
+    fi
+fi
+
+# ---------- Download ----------
+echo "Downloading $app_name from $download_url"
+download="$work_dir/download"
+if ! curl -fsSL --retry 3 --connect-timeout 30 -o "$download" "$download_url"; then
+    echo "ERROR: Download failed"
+    exit 1
+fi
+
+# ---------- Helpers ----------
+verify_app() {
+    codesign --verify --deep --strict "$1" 2>/dev/null && spctl --assess --type execute "$1" 2>/dev/null
+}
+
+verify_pkg() {
+    pkgutil --check-signature "$1" 2>/dev/null | grep -q "Status: signed"
+}
+
+install_pkg() {
+    verify_pkg "$1" || { echo "ERROR: Package signature check failed"; exit 2; }
+    installer -pkg "$1" -target / || { echo "ERROR: installer failed"; exit 3; }
+}
+
+install_app_from() {
+    local src_dir="$1" new_app
+    new_app=$(find "$src_dir" -maxdepth 2 -name "*.app" -type d | head -1)
+    if [ -z "$new_app" ]; then
+        local pkg
+        pkg=$(find "$src_dir" -maxdepth 2 -name "*.pkg" | head -1)
+        [ -n "$pkg" ] || { echo "ERROR: No .app or .pkg found in download"; exit 3; }
+        install_pkg "$pkg"
+        return
+    fi
+    verify_app "$new_app" || { echo "ERROR: $new_app failed code-signature/Gatekeeper check"; exit 2; }
+
+    [ "$was_running" = true ] && pkill -x "$executable" && sleep 3
+    # Only now that the new copy is verified do we replace the installed one
+    rm -rf "$app_path"
+    ditto "$new_app" "$app_path" || { echo "ERROR: Copy to $app_path failed"; exit 3; }
+}
+
+# ---------- Install by file type ----------
+if hdiutil imageinfo "$download" >/dev/null 2>&1; then
+    echo "Download is a disk image"
+    mkdir -p "$mount_point"
+    hdiutil attach "$download" -nobrowse -noverify -quiet -mountpoint "$mount_point" || { echo "ERROR: Could not mount DMG"; exit 3; }
+    install_app_from "$mount_point"
+elif unzip -tq "$download" >/dev/null 2>&1; then
+    echo "Download is a ZIP archive"
+    ditto -x -k "$download" "$work_dir/unzipped" || { echo "ERROR: Could not extract ZIP"; exit 3; }
+    install_app_from "$work_dir/unzipped"
+elif [ "$(head -c 4 "$download")" = "xar!" ]; then
+    echo "Download is a flat package"
+    [ "$was_running" = true ] && pkill -x "$executable" && sleep 3
+    install_pkg "$download"
+else
+    echo "ERROR: Unrecognised download type: $(file -b "$download")"
+    exit 3
+fi
+
+new_version=$(defaults read "$app_path/Contents/Info" CFBundleShortVersionString 2>/dev/null)
+echo "$app_name updated to version ${new_version:-unknown}"
+
+# Relaunch in the user's session (never as root)
+if [ "$was_running" = true ] && [ -n "$logged_in_uid" ]; then
+    launchctl asuser "$logged_in_uid" sudo -u "$logged_in_user" open -a "$app_path"
+fi
+
+exit 0

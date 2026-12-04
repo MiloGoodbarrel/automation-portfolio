@@ -3,7 +3,7 @@
 ################################################
 # Author: Luis Ramirez                         #
 # Created: 1-25-2026                           #
-# Updated: 1-25-2026                           #
+# Updated: 12-4-2026                           #
 ################################################
 #
 # NAME
@@ -19,47 +19,55 @@
 #
 # REQUIREMENTS
 #   - macOS Monterey 12.x or later
-#   - Runs as root (TCC database access requires elevated privileges)
+#   - Runs as root
+#   - The process running the script (e.g. the Jamf binary) needs Full Disk Access
+#     (grant via a PPPC profile). Without it the TCC databases are unreadable and the
+#     script exits with code 3 instead of silently reporting "no apps".
 #
 # NOTES
-#   - Direct TCC database modification blocked in Ventura+
-#   - Use JAMF Configuration Profiles to grant permissions
-#   - Privacy Preferences Policy Control payload required
-#   - Useful for security compliance audits
+#   - Device-wide grants (Full Disk Access, Screen Recording, Accessibility, Input
+#     Monitoring) live in the system TCC.db.
+#   - Camera and Microphone grants are per user, stored in each user's
+#     ~/Library/Application Support/com.apple.TCC/TCC.db - those are audited per user.
+#   - Direct TCC database modification is blocked; use PPPC configuration profiles.
+#
+# EXIT CODES
+#   0 - Audit complete
+#   1 - Not running as root
+#   2 - System TCC database not found
+#   3 - TCC database not readable (Full Disk Access missing)
 #
 
-# Variables
 LOG_FILE="/var/log/tcc-audit.log"
-TCC_DB="/Library/Application Support/com.apple.TCC/TCC.db"
+SYSTEM_TCC_DB="/Library/Application Support/com.apple.TCC/TCC.db"
 REPORT_FILE="/var/log/tcc-audit-report.txt"
 
-# Logging function
 log_message() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" | tee -a "$LOG_FILE"
 }
 
 log_message "=== TCC Permissions Audit ==="
 
-# Check if running as root
 if [ "$EUID" -ne 0 ]; then
     log_message "ERROR: This script must run as root"
-    echo "ERROR: Please run as root (sudo)"
     exit 1
 fi
 
-# Check macOS version
-os_version=$(sw_vers -productVersion | awk -F. '{print $1}')
 os_full_version=$(sw_vers -productVersion)
-
 log_message "macOS version: $os_full_version"
 
-# Check if TCC database exists
-if [ ! -f "$TCC_DB" ]; then
-    log_message "ERROR: TCC database not found at $TCC_DB"
+if [ ! -f "$SYSTEM_TCC_DB" ]; then
+    log_message "ERROR: TCC database not found at $SYSTEM_TCC_DB"
     exit 2
 fi
 
-# Initialize report file
+# Fail loudly if we cannot read TCC (otherwise every query would look like "no apps")
+if ! sqlite3 "$SYSTEM_TCC_DB" "SELECT COUNT(*) FROM access;" >/dev/null 2>&1; then
+    log_message "ERROR: Cannot read $SYSTEM_TCC_DB - grant Full Disk Access to the process running this script"
+    echo "<result>ERROR: TCC unreadable (Full Disk Access required)</result>"
+    exit 3
+fi
+
 cat > "$REPORT_FILE" << EOF
 ===============================================
 TCC PERMISSIONS AUDIT REPORT
@@ -68,159 +76,72 @@ Generated: $(date '+%Y-%m-%d %H:%M:%S')
 macOS Version: $os_full_version
 Hostname: $(hostname)
 ===============================================
-
 EOF
 
-log_message "Generating TCC permissions report..."
+# audit_service <label> <service> <db> [owner]
+# Appends allowed clients to the report and prints the count.
+audit_service() {
+    local label="$1" service="$2" db="$3" owner="$4" clients count
+    clients=$(sqlite3 "$db" "SELECT client FROM access WHERE service='$service' AND auth_value=2;" 2>/dev/null)
+    if [ -z "$clients" ]; then
+        echo 0
+        return
+    fi
+    count=$(printf '%s\n' "$clients" | wc -l | tr -d ' ')
+    {
+        echo ""
+        if [ -n "$owner" ]; then echo "$label - user: $owner"; else echo "$label"; fi
+        echo "======================================"
+        printf '%s\n' "$clients" | sed 's/^/  App: /'
+    } >> "$REPORT_FILE"
+    echo "$count"
+}
 
-# Query Full Disk Access permissions
-log_message "Auditing Full Disk Access (SystemPolicyAllFiles)..."
+# ---- Device-wide grants (system TCC.db) ----
+log_message "Auditing device-wide grants..."
+fda_count=$(audit_service "FULL DISK ACCESS (High Risk)" kTCCServiceSystemPolicyAllFiles "$SYSTEM_TCC_DB")
+screen_count=$(audit_service "SCREEN RECORDING (Medium Risk)" kTCCServiceScreenCapture "$SYSTEM_TCC_DB")
+accessibility_count=$(audit_service "ACCESSIBILITY (High Risk)" kTCCServiceAccessibility "$SYSTEM_TCC_DB")
+input_count=$(audit_service "INPUT MONITORING (High Risk)" kTCCServiceListenEvent "$SYSTEM_TCC_DB")
 
-fda_apps=$(sqlite3 "$TCC_DB" "SELECT client, auth_value, indirect_object_identifier FROM access WHERE service='kTCCServiceSystemPolicyAllFiles' AND auth_value=2;" 2>/dev/null)
+# ---- Per-user grants (each user's TCC.db) ----
+log_message "Auditing per-user camera/microphone grants..."
+camera_count=0
+mic_count=0
+for user_dir in /Users/*; do
+    user=$(basename "$user_dir")
+    user_db="$user_dir/Library/Application Support/com.apple.TCC/TCC.db"
+    [ -f "$user_db" ] || continue
+    c=$(audit_service "CAMERA ACCESS" kTCCServiceCamera "$user_db" "$user")
+    m=$(audit_service "MICROPHONE ACCESS" kTCCServiceMicrophone "$user_db" "$user")
+    camera_count=$((camera_count + c))
+    mic_count=$((mic_count + m))
+done
 
-if [ -n "$fda_apps" ]; then
-    echo "" >> "$REPORT_FILE"
-    echo "FULL DISK ACCESS (High Risk)" >> "$REPORT_FILE"
-    echo "======================================" >> "$REPORT_FILE"
-    echo "$fda_apps" | while IFS='|' read -r client auth indirect; do
-        echo "  App: $client" >> "$REPORT_FILE"
-        echo "  Status: Allowed" >> "$REPORT_FILE"
-        echo "" >> "$REPORT_FILE"
-    done
-    
-    fda_count=$(echo "$fda_apps" | wc -l | tr -d ' ')
-    log_message "Full Disk Access granted to $fda_count app(s)"
-else
-    echo "No apps with Full Disk Access" >> "$REPORT_FILE"
-    log_message "No apps with Full Disk Access"
-fi
+log_message "Full Disk Access: $fda_count | Screen Recording: $screen_count | Accessibility: $accessibility_count | Input Monitoring: $input_count"
+log_message "Camera (all users): $camera_count | Microphone (all users): $mic_count"
 
-# Query Screen Recording permissions
-log_message "Auditing Screen Recording (ScreenCapture)..."
+# ---- Privacy (PPPC) profiles ----
+pppc_profiles=$(profiles show -type configuration -output stdout-xml 2>/dev/null | grep -c "com.apple.TCC.configuration-profile-policy")
+{
+    echo ""
+    echo "PPPC (Privacy Preferences) payloads installed: ${pppc_profiles:-0}"
+    echo ""
+    echo "==============================================="
+    echo "SUMMARY"
+    echo "==============================================="
+    echo "Full Disk Access: $fda_count app(s)"
+    echo "Screen Recording: $screen_count app(s)"
+    echo "Accessibility: $accessibility_count app(s)"
+    echo "Input Monitoring: $input_count app(s)"
+    echo "Camera (all users): $camera_count grant(s)"
+    echo "Microphone (all users): $mic_count grant(s)"
+    echo "==============================================="
+} >> "$REPORT_FILE"
 
-screen_apps=$(sqlite3 "$TCC_DB" "SELECT client, auth_value FROM access WHERE service='kTCCServiceScreenCapture' AND auth_value=2;" 2>/dev/null)
-
-if [ -n "$screen_apps" ]; then
-    echo "" >> "$REPORT_FILE"
-    echo "SCREEN RECORDING (Medium Risk)" >> "$REPORT_FILE"
-    echo "======================================" >> "$REPORT_FILE"
-    echo "$screen_apps" | while IFS='|' read -r client auth; do
-        echo "  App: $client" >> "$REPORT_FILE"
-        echo "  Status: Allowed" >> "$REPORT_FILE"
-        echo "" >> "$REPORT_FILE"
-    done
-    
-    screen_count=$(echo "$screen_apps" | wc -l | tr -d ' ')
-    log_message "Screen Recording granted to $screen_count app(s)"
-else
-    echo "No apps with Screen Recording" >> "$REPORT_FILE"
-    log_message "No apps with Screen Recording"
-fi
-
-# Query Camera permissions
-log_message "Auditing Camera access..."
-
-camera_apps=$(sqlite3 "$TCC_DB" "SELECT client, auth_value FROM access WHERE service='kTCCServiceCamera' AND auth_value=2;" 2>/dev/null)
-
-if [ -n "$camera_apps" ]; then
-    echo "" >> "$REPORT_FILE"
-    echo "CAMERA ACCESS" >> "$REPORT_FILE"
-    echo "======================================" >> "$REPORT_FILE"
-    echo "$camera_apps" | while IFS='|' read -r client auth; do
-        echo "  App: $client" >> "$REPORT_FILE"
-        echo "  Status: Allowed" >> "$REPORT_FILE"
-        echo "" >> "$REPORT_FILE"
-    done
-    
-    camera_count=$(echo "$camera_apps" | wc -l | tr -d ' ')
-    log_message "Camera access granted to $camera_count app(s)"
-else
-    echo "No apps with Camera access" >> "$REPORT_FILE"
-    log_message "No apps with Camera access"
-fi
-
-# Query Microphone permissions
-log_message "Auditing Microphone access..."
-
-mic_apps=$(sqlite3 "$TCC_DB" "SELECT client, auth_value FROM access WHERE service='kTCCServiceMicrophone' AND auth_value=2;" 2>/dev/null)
-
-if [ -n "$mic_apps" ]; then
-    echo "" >> "$REPORT_FILE"
-    echo "MICROPHONE ACCESS" >> "$REPORT_FILE"
-    echo "======================================" >> "$REPORT_FILE"
-    echo "$mic_apps" | while IFS='|' read -r client auth; do
-        echo "  App: $client" >> "$REPORT_FILE"
-        echo "  Status: Allowed" >> "$REPORT_FILE"
-        echo "" >> "$REPORT_FILE"
-    done
-    
-    mic_count=$(echo "$mic_apps" | wc -l | tr -d ' ')
-    log_message "Microphone access granted to $mic_count app(s)"
-else
-    echo "No apps with Microphone access" >> "$REPORT_FILE"
-    log_message "No apps with Microphone access"
-fi
-
-# Query Accessibility permissions
-log_message "Auditing Accessibility access..."
-
-accessibility_apps=$(sqlite3 "$TCC_DB" "SELECT client, auth_value FROM access WHERE service='kTCCServiceAccessibility' AND auth_value=2;" 2>/dev/null)
-
-if [ -n "$accessibility_apps" ]; then
-    echo "" >> "$REPORT_FILE"
-    echo "ACCESSIBILITY ACCESS (High Risk)" >> "$REPORT_FILE"
-    echo "======================================" >> "$REPORT_FILE"
-    echo "$accessibility_apps" | while IFS='|' read -r client auth; do
-        echo "  App: $client" >> "$REPORT_FILE"
-        echo "  Status: Allowed" >> "$REPORT_FILE"
-        echo "" >> "$REPORT_FILE"
-    done
-    
-    accessibility_count=$(echo "$accessibility_apps" | wc -l | tr -d ' ')
-    log_message "Accessibility access granted to $accessibility_count app(s)"
-else
-    echo "No apps with Accessibility access" >> "$REPORT_FILE"
-    log_message "No apps with Accessibility access"
-fi
-
-# Check for privacy-related configuration profiles
-log_message "Checking for privacy configuration profiles..."
-
-privacy_profiles=$(profiles list 2>/dev/null | grep -i "privacy")
-
-if [ -n "$privacy_profiles" ]; then
-    echo "" >> "$REPORT_FILE"
-    echo "PRIVACY CONFIGURATION PROFILES" >> "$REPORT_FILE"
-    echo "======================================" >> "$REPORT_FILE"
-    echo "$privacy_profiles" >> "$REPORT_FILE"
-    log_message "Privacy profiles detected"
-else
-    echo "" >> "$REPORT_FILE"
-    echo "No privacy configuration profiles installed" >> "$REPORT_FILE"
-    log_message "No privacy configuration profiles detected"
-fi
-
-# Summary
-echo "" >> "$REPORT_FILE"
-echo "===============================================" >> "$REPORT_FILE"
-echo "SUMMARY" >> "$REPORT_FILE"
-echo "===============================================" >> "$REPORT_FILE"
-echo "Full Disk Access: ${fda_count:-0} app(s)" >> "$REPORT_FILE"
-echo "Screen Recording: ${screen_count:-0} app(s)" >> "$REPORT_FILE"
-echo "Camera: ${camera_count:-0} app(s)" >> "$REPORT_FILE"
-echo "Microphone: ${mic_count:-0} app(s)" >> "$REPORT_FILE"
-echo "Accessibility: ${accessibility_count:-0} app(s)" >> "$REPORT_FILE"
-echo "" >> "$REPORT_FILE"
-echo "Report saved to: $REPORT_FILE" >> "$REPORT_FILE"
-echo "===============================================" >> "$REPORT_FILE"
-
-log_message "=== TCC Audit Complete ==="
-log_message "Report saved to: $REPORT_FILE"
-
-# Display report summary
+log_message "=== TCC Audit Complete - report: $REPORT_FILE ==="
 cat "$REPORT_FILE"
 
-# For JAMF Extension Attribute reporting
-echo "<result>FDA:${fda_count:-0}|Screen:${screen_count:-0}|Camera:${camera_count:-0}|Mic:${mic_count:-0}</result>"
-
+# Jamf extension-attribute style output
+echo "<result>FDA:${fda_count}|Screen:${screen_count}|Accessibility:${accessibility_count}|Camera:${camera_count}|Mic:${mic_count}</result>"
 exit 0

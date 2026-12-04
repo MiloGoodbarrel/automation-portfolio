@@ -3,134 +3,129 @@
 ################################################
 # Author: Luis Ramirez                         #
 # Created: 5-8-2019                            #
-# Updated: 1-23-2026                           #
+# Updated: 12-4-2026                           #
 ################################################
 #
 # NAME
 #   install-homebrew.sh
 #
 # DESCRIPTION
-#   Installs Homebrew package manager on macOS.
+#   Installs Homebrew package manager on macOS (Apple Silicon and Intel).
 #   Includes Xcode Command Line Tools installation if needed.
 #
 # USAGE
-#   Deploy via JAMF policy for developer workstations
+#   Deploy via JAMF policy for developer workstations (runs as root)
 #
 # NOTES
-#   - Installs Xcode CLT if missing
-#   - Runs as current console user (not root)
-#   - Sets proper permissions
+#   - Uses Homebrew's supported prefixes: /opt/homebrew (Apple Silicon) and
+#     /usr/local with the repository in /usr/local/Homebrew (Intel)
+#   - Homebrew is installed as a git clone so "brew update" works
+#   - Only Homebrew's own directories are given to the console user; the rest of
+#     /usr/local keeps its normal ownership
+#   - brew itself always runs as the console user, never as root
 #   - Caffeinate prevents sleep during install
-#   - Logs all actions
 #
 
-# Logging
-LOGFOLDER="/private/var/log/"
-LOG="${LOGFOLDER}homebrew-install.log"
-
-# Ensure log directory exists
-mkdir -p "$LOGFOLDER"
+LOG="/private/var/log/homebrew-install.log"
 
 logme() {
-    if [ -z "$1" ]; then
-        echo "$(date) - logme function call error: no text passed to function!" | tee -a "$LOG"
-        exit 1
-    fi
     echo "$(date '+%Y-%m-%d %H:%M:%S') - $1" | tee -a "$LOG"
 }
 
 logme "=== Homebrew Installation Started ==="
 
-# Get console user
 consoleuser=$(stat -f%Su /dev/console)
+if [ -z "$consoleuser" ] || [ "$consoleuser" = "root" ] || [ "$consoleuser" = "loginwindow" ]; then
+    logme "ERROR: No user logged in - Homebrew must be owned by a real user"
+    exit 1
+fi
 logme "Console user: $consoleuser"
 
-# Caffeinate the Mac to prevent sleep
-caffeinate -d -i -m -u &
+if [ "$(uname -m)" = "arm64" ]; then
+    PREFIX="/opt/homebrew"
+    REPO="/opt/homebrew"
+else
+    PREFIX="/usr/local"
+    REPO="/usr/local/Homebrew"
+fi
+BREW="$PREFIX/bin/brew"
+logme "Architecture: $(uname -m) - prefix $PREFIX"
+
+caffeinate -dimu &
 caffeinatepid=$!
-logme "Caffeinating Mac (PID: $caffeinatepid)"
+trap 'kill $caffeinatepid 2>/dev/null' EXIT
 
-# Check for Xcode Command Line Tools
-logme "Checking for Xcode Command Line Tools"
-check=$(pkgutil --pkgs | grep -c com.apple.pkg.CLTools_Executables)
+as_user() { sudo -u "$consoleuser" -H "$@"; }
 
-if [ "$check" != 1 ]; then
+# ---- Xcode Command Line Tools (provides git) ----
+if ! xcode-select -p >/dev/null 2>&1 || [ ! -x /Library/Developer/CommandLineTools/usr/bin/git ]; then
     logme "Installing Xcode Command Line Tools"
-    
-    # Prompt softwareupdate to list CLT
     touch /tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress
-    
-    clt=$(softwareupdate -l | \
-        grep -B 1 -E "Command Line (Developer|Tools)" | \
-        awk -F"*" '/^ +\*/ {print $2}' | \
-        sed 's/^ *//' | \
-        tail -n1)
-    
+    clt=$(softwareupdate -l 2>/dev/null | awk -F': ' '/Label: Command Line Tools/ {print $2}' | sort -V | tail -n1)
+    if [ -z "$clt" ]; then
+        logme "ERROR: Command Line Tools not offered by softwareupdate"
+        rm -f /tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress
+        exit 1
+    fi
     logme "Installing: $clt"
-    softwareupdate -i "$clt" --verbose
-    
+    softwareupdate -i "$clt" --verbose >> "$LOG" 2>&1
     rm -f /tmp/.com.apple.dt.CommandLineTools.installondemand.in-progress
-    /usr/bin/xcode-select --switch /Library/Developer/CommandLineTools
-    
-    logme "Xcode Command Line Tools installed"
+    xcode-select --switch /Library/Developer/CommandLineTools
 else
     logme "Xcode Command Line Tools already installed"
 fi
 
-# Check if Homebrew is already installed
-which -s brew
-if [ $? = 1 ]; then
-    logme "Homebrew not found - installing"
-    
-    # Download and install Homebrew
-    logme "Downloading Homebrew from GitHub"
-    curl -L https://github.com/Homebrew/brew/tarball/master | \
-        tar xz --strip 1 -C /usr/local
-    
-    # Create necessary directories
-    logme "Creating Homebrew directories"
-    mkdir -p /usr/local/Cellar \
-             /usr/local/Homebrew \
-             /usr/local/Frameworks \
-             /usr/local/bin \
-             /usr/local/etc \
-             /usr/local/include \
-             /usr/local/lib \
-             /usr/local/opt \
-             /usr/local/sbin \
-             /usr/local/share \
-             /usr/local/share/zsh \
-             /usr/local/share/zsh/site-functions \
-             /usr/local/var
-    
-    # Set ownership to console user
-    logme "Setting ownership to $consoleuser"
-    chown -R "$consoleuser" /usr/local
-    
-    # Verify installation
-    if [ -f /usr/local/bin/brew ]; then
-        version=$(su -l "$consoleuser" -c "/usr/local/bin/brew --version" | head -n1)
-        logme "Homebrew installed successfully: $version"
-    else
+# ---- Homebrew ----
+if [ -x "$BREW" ]; then
+    logme "Homebrew already installed - updating"
+    as_user "$BREW" update >> "$LOG" 2>&1
+else
+    logme "Installing Homebrew into $REPO"
+    homebrew_dirs=(bin etc include lib sbin share opt var Cellar Caskroom Frameworks
+                   share/zsh share/zsh/site-functions var/homebrew var/homebrew/linked)
+
+    mkdir -p "$REPO"
+    for d in "${homebrew_dirs[@]}"; do mkdir -p "$PREFIX/$d"; done
+
+    # Ownership: only Homebrew's directories (never chown all of /usr/local)
+    chown -R "$consoleuser":admin "$REPO"
+    for d in "${homebrew_dirs[@]}"; do chown "$consoleuser":admin "$PREFIX/$d"; done
+
+    if ! as_user git clone --depth 1 https://github.com/Homebrew/brew "$REPO" >> "$LOG" 2>&1; then
+        # git refuses to clone into a non-empty dir; on Apple Silicon REPO == PREFIX
+        as_user git -C "$REPO" init -q &&
+        as_user git -C "$REPO" remote add origin https://github.com/Homebrew/brew &&
+        as_user git -C "$REPO" fetch --depth 1 origin HEAD >> "$LOG" 2>&1 &&
+        as_user git -C "$REPO" reset --hard FETCH_HEAD >> "$LOG" 2>&1
+    fi
+
+    if [ "$REPO" != "$PREFIX" ]; then
+        ln -sf "$REPO/bin/brew" "$BREW"
+        chown -h "$consoleuser":admin "$BREW"
+    fi
+
+    if [ ! -x "$BREW" ]; then
         logme "ERROR: Homebrew installation failed"
-        kill $caffeinatepid
         exit 1
     fi
-else
-    # Update existing Homebrew
-    logme "Homebrew already installed - updating"
-    su -l "$consoleuser" -c "/usr/local/bin/brew update"
-    version=$(su -l "$consoleuser" -c "/usr/local/bin/brew --version" | head -n1)
-    logme "Homebrew updated: $version"
+    as_user "$BREW" update --force --quiet >> "$LOG" 2>&1
 fi
 
-# Run brew doctor
-logme "Running brew doctor"
-su -l "$consoleuser" -c "/usr/local/bin/brew doctor" >> "$LOG" 2>&1
+version=$(as_user "$BREW" --version 2>/dev/null | head -n1)
+logme "Homebrew ready: $version"
 
-# Kill caffeinate process
-kill $caffeinatepid
-logme "Decaffeinated Mac"
+# Apple Silicon: make sure brew is on the user's PATH
+if [ "$PREFIX" = "/opt/homebrew" ]; then
+    zprofile="$(dscl . -read "/Users/$consoleuser" NFSHomeDirectory | awk '{print $2}')/.zprofile"
+    if ! grep -qs 'brew shellenv' "$zprofile"; then
+        echo 'eval "$(/opt/homebrew/bin/brew shellenv)"' >> "$zprofile"
+        chown "$consoleuser" "$zprofile"
+        logme "Added brew shellenv to $zprofile"
+    fi
+fi
+
+logme "Running brew doctor"
+as_user "$BREW" doctor >> "$LOG" 2>&1
 
 logme "=== Homebrew Installation Complete ==="
 exit 0

@@ -3,10 +3,10 @@
 # Created: 10-15-2019                          #
 # Updated: 11-20-2019                          #
 ################################################
-# 
+#
 # Black Friday E-Commerce Infrastructure
 # Multi-tier scalable architecture for high-traffic events
-# 
+#
 # Components:
 # - VPC with public/private subnets across 3 AZs
 # - Auto-scaling web tier (ALB + EC2)
@@ -18,8 +18,15 @@
 #
 
 terraform {
-  required_version = ">= 0.12"
-  
+  required_version = ">= 1.5"
+
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 5.0" # default_tags, aws_eip.domain, moved blocks
+    }
+  }
+
   backend "s3" {
     bucket         = "company-terraform-state"
     key            = "ecommerce/production/terraform.tfstate"
@@ -31,7 +38,7 @@ terraform {
 
 provider "aws" {
   region = var.aws_region
-  
+
   default_tags {
     tags = {
       Environment = var.environment
@@ -47,13 +54,19 @@ data "aws_availability_zones" "available" {
   state = "available"
 }
 
-data "aws_ami" "amazon_linux_2" {
+# Amazon Linux 2 reached end of life on 2026-06-30 - use Amazon Linux 2023
+data "aws_ami" "amazon_linux_2023" {
   most_recent = true
   owners      = ["amazon"]
 
   filter {
     name   = "name"
-    values = ["amzn2-ami-hvm-*-x86_64-gp2"]
+    values = ["al2023-ami-2023.*-x86_64"]
+  }
+
+  filter {
+    name   = "architecture"
+    values = ["x86_64"]
   }
 }
 
@@ -86,18 +99,18 @@ module "web_tier" {
   private_subnet_ids    = module.networking.private_subnet_ids
   web_security_group_id = module.security.web_security_group_id
   alb_security_group_id = module.security.alb_security_group_id
-  
-  ami_id               = data.aws_ami.amazon_linux_2.id
+
+  ami_id               = data.aws_ami.amazon_linux_2023.id
   instance_type        = var.web_instance_type
   key_name             = var.ssh_key_name
-  
+
   min_size             = var.web_asg_min_size
   max_size             = var.web_asg_max_size
   desired_capacity     = var.web_asg_desired_capacity
-  
+
   health_check_path    = "/health"
   environment          = var.environment
-  
+
   ssl_certificate_arn  = var.ssl_certificate_arn
 }
 
@@ -108,16 +121,16 @@ module "database_tier" {
   vpc_id                   = module.networking.vpc_id
   database_subnet_ids      = module.networking.database_subnet_ids
   database_security_group_id = module.security.database_security_group_id
-  
+
   db_instance_class        = var.db_instance_class
   db_allocated_storage     = var.db_allocated_storage
   db_name                  = var.db_name
   db_username              = var.db_username
   db_password              = var.db_password
-  
+
   multi_az                 = var.db_multi_az
   backup_retention_period  = var.db_backup_retention_period
-  
+
   environment              = var.environment
 }
 
@@ -128,13 +141,13 @@ module "autoscaling" {
   asg_name                = module.web_tier.autoscaling_group_name
   min_size                = var.web_asg_min_size
   max_size                = var.web_asg_max_size
-  
+
   scale_up_cpu_threshold   = var.scale_up_cpu_threshold
   scale_down_cpu_threshold = var.scale_down_cpu_threshold
-  
+
   scale_up_adjustment      = var.scale_up_adjustment
   scale_down_adjustment    = var.scale_down_adjustment
-  
+
   environment              = var.environment
 }
 
@@ -147,13 +160,14 @@ resource "aws_elasticache_subnet_group" "session_cache" {
 resource "aws_elasticache_cluster" "session_cache" {
   cluster_id           = "${var.environment}-session-cache"
   engine               = "redis"
+  engine_version       = "7.1" # must match the parameter group family below
   node_type            = var.cache_node_type
   num_cache_nodes      = 1
-  parameter_group_name = "default.redis6.x"
+  parameter_group_name = "default.redis7"
   port                 = 6379
   subnet_group_name    = aws_elasticache_subnet_group.session_cache.name
   security_group_ids   = [module.security.cache_security_group_id]
-  
+
   tags = {
     Name = "${var.environment}-session-cache"
   }
@@ -166,11 +180,14 @@ resource "aws_cloudfront_distribution" "cdn" {
   comment             = "${var.environment} E-Commerce CDN"
   default_root_object = "index.html"
   price_class         = "PriceClass_100"  # US, Canada, Europe
-  
+
+  # CloudFront validates the origin certificate against the origin domain name.
+  # The ALB's *.elb.amazonaws.com name is not on the ACM certificate, so the origin
+  # must be a custom hostname (CNAME/alias to the ALB) that the certificate covers.
   origin {
-    domain_name = module.web_tier.alb_dns_name
+    domain_name = var.alb_origin_domain_name
     origin_id   = "ALB"
-    
+
     custom_origin_config {
       http_port              = 80
       https_port             = 443
@@ -178,71 +195,73 @@ resource "aws_cloudfront_distribution" "cdn" {
       origin_ssl_protocols   = ["TLSv1.2"]
     }
   }
-  
+
   # S3 bucket for static assets
   origin {
-    domain_name = aws_s3_bucket.static_assets.bucket_regional_domain_name
+    domain_name = module.static_assets.bucket_regional_domain_name
     origin_id   = "S3-Static-Assets"
-    
+
     s3_origin_config {
       origin_access_identity = aws_cloudfront_origin_access_identity.oai.cloudfront_access_identity_path
     }
   }
-  
+
   default_cache_behavior {
     allowed_methods  = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
     cached_methods   = ["GET", "HEAD"]
     target_origin_id = "ALB"
-    
+
     forwarded_values {
       query_string = true
-      headers      = ["Host", "CloudFront-Forwarded-Proto"]
-      
+      # Host is not forwarded: with it, the origin cert would have to match the
+      # CloudFront hostname instead of alb_origin_domain_name
+      headers = ["CloudFront-Forwarded-Proto"]
+
       cookies {
         forward = "all"
       }
     }
-    
+
     viewer_protocol_policy = "redirect-to-https"
     min_ttl                = 0
     default_ttl            = 3600
     max_ttl                = 86400
     compress               = true
   }
-  
+
   # Cache behavior for static assets
   ordered_cache_behavior {
     path_pattern     = "/static/*"
     allowed_methods  = ["GET", "HEAD"]
     cached_methods   = ["GET", "HEAD"]
     target_origin_id = "S3-Static-Assets"
-    
+
     forwarded_values {
       query_string = false
       cookies {
         forward = "none"
       }
     }
-    
+
     viewer_protocol_policy = "redirect-to-https"
     min_ttl                = 0
     default_ttl            = 86400
     max_ttl                = 31536000
     compress               = true
   }
-  
+
   restrictions {
     geo_restriction {
       restriction_type = "none"
     }
   }
-  
+
   viewer_certificate {
     cloudfront_default_certificate = true
   }
-  
+
   web_acl_id = aws_wafv2_web_acl.ddos_protection.arn
-  
+
   tags = {
     Name = "${var.environment}-ecommerce-cdn"
   }
@@ -252,18 +271,27 @@ resource "aws_cloudfront_origin_access_identity" "oai" {
   comment = "OAI for static assets bucket"
 }
 
-# S3 Bucket for static assets
-resource "aws_s3_bucket" "static_assets" {
-  bucket = "${var.environment}-ecommerce-static-assets"
-  
+# S3 Bucket for static assets - uses the repo's hardened bucket module
+# (public access block, default encryption, versioning, multipart cleanup)
+module "static_assets" {
+  source = "./modules/s3-secure-bucket"
+
+  bucket_name = "${var.environment}-ecommerce-static-assets"
+
   tags = {
     Name = "${var.environment}-static-assets"
   }
 }
 
+# Keep existing state: the bucket moved into the module, it is not recreated
+moved {
+  from = aws_s3_bucket.static_assets
+  to   = module.static_assets.aws_s3_bucket.this
+}
+
 resource "aws_s3_bucket_policy" "static_assets" {
-  bucket = aws_s3_bucket.static_assets.id
-  
+  bucket = module.static_assets.bucket_id
+
   policy = jsonencode({
     Version = "2012-10-17"
     Statement = [
@@ -273,7 +301,7 @@ resource "aws_s3_bucket_policy" "static_assets" {
           AWS = aws_cloudfront_origin_access_identity.oai.iam_arn
         }
         Action   = "s3:GetObject"
-        Resource = "${aws_s3_bucket.static_assets.arn}/*"
+        Resource = "${module.static_assets.bucket_arn}/*"
       }
     ]
   })
@@ -283,86 +311,86 @@ resource "aws_s3_bucket_policy" "static_assets" {
 resource "aws_wafv2_web_acl" "ddos_protection" {
   name  = "${var.environment}-ddos-protection"
   scope = "CLOUDFRONT"
-  
+
   default_action {
     allow {}
   }
-  
+
   # Rate limiting rule
   rule {
     name     = "RateLimitRule"
     priority = 1
-    
+
     action {
       block {}
     }
-    
+
     statement {
       rate_based_statement {
         limit              = 2000
         aggregate_key_type = "IP"
       }
     }
-    
+
     visibility_config {
       cloudwatch_metrics_enabled = true
       metric_name                = "RateLimitRule"
       sampled_requests_enabled   = true
     }
   }
-  
+
   # AWS Managed Rules - Common Rule Set
   rule {
     name     = "AWSManagedRulesCommonRuleSet"
     priority = 2
-    
+
     override_action {
       none {}
     }
-    
+
     statement {
       managed_rule_group_statement {
         vendor_name = "AWS"
         name        = "AWSManagedRulesCommonRuleSet"
       }
     }
-    
+
     visibility_config {
       cloudwatch_metrics_enabled = true
       metric_name                = "AWSManagedRulesCommonRuleSetMetric"
       sampled_requests_enabled   = true
     }
   }
-  
+
   # Known Bad Inputs
   rule {
     name     = "AWSManagedRulesKnownBadInputsRuleSet"
     priority = 3
-    
+
     override_action {
       none {}
     }
-    
+
     statement {
       managed_rule_group_statement {
         vendor_name = "AWS"
         name        = "AWSManagedRulesKnownBadInputsRuleSet"
       }
     }
-    
+
     visibility_config {
       cloudwatch_metrics_enabled = true
       metric_name                = "AWSManagedRulesKnownBadInputsRuleSetMetric"
       sampled_requests_enabled   = true
     }
   }
-  
+
   visibility_config {
     cloudwatch_metrics_enabled = true
     metric_name                = "DDosProtectionWebACL"
     sampled_requests_enabled   = true
   }
-  
+
   tags = {
     Name = "${var.environment}-ddos-protection"
   }
@@ -371,7 +399,7 @@ resource "aws_wafv2_web_acl" "ddos_protection" {
 # CloudWatch Dashboard
 resource "aws_cloudwatch_dashboard" "ecommerce" {
   dashboard_name = "${var.environment}-ecommerce-dashboard"
-  
+
   dashboard_body = jsonencode({
     widgets = [
       {

@@ -1,4 +1,4 @@
-################################################
+﻿################################################
 # Author: Luis Ramirez                         #
 # Created: 5-27-2021                           #
 # Updated: 1-22-2026                           #
@@ -67,13 +67,18 @@ Write-Host "Processing $($jdeUsers.Count) JDE user(s)...`n" -ForegroundColor Cya
 $results = @()
 
 foreach ($jdeUser in $jdeUsers) {
-    $jdeId = $jdeUser.userid
+    $jdeId = "$($jdeUser.userid)".Trim()
+    if (-not $jdeId) {
+        Write-Warning "Skipping CSV row with an empty userid"
+        continue
+    }
+    $safeId = $jdeId -replace "'", "''"
     
     Write-Host "Checking: $jdeId" -ForegroundColor Gray
     
     try {
         # Search for matching AD user
-        $adUser = Get-ADUser -Filter "SamAccountName -like '*$jdeId*'" `
+        $adUser = Get-ADUser -Filter "SamAccountName -eq '$safeId'" `
             -Properties SamAccountName, Enabled `
             -ErrorAction Stop
         

@@ -1,4 +1,4 @@
-################################################
+﻿################################################
 # Author: Luis Ramirez                         #
 # Created: 1-19-2023                           #
 # Updated: 1-23-2026                           #
@@ -9,14 +9,14 @@
 
 .DESCRIPTION
     Approver workflow for JIT admin access system.
-    
+
     Features:
     - Two-party approval requirement
     - Grant access upon approval
     - Email notifications
     - Audit logging
     - Automatic expiration scheduling
-    
+
 .PARAMETER RequestID
     Request ID to approve/deny
 
@@ -26,17 +26,19 @@
 .PARAMETER Reason
     Reason for denial (required if denying)
 
-.PARAMETER ApproverName
-    Name of approver (default: current user)
+.PARAMETER ApproverGroup
+    AD group whose (recursive) members may approve or deny requests (default: JIT-Approvers).
+    The approver identity is always the account running the script - it cannot be
+    supplied as a parameter - and requesters cannot act on their own requests.
 
 .EXAMPLE
     .\Approve-AdminAccessRequest.ps1 -RequestID "JIT-20260123120000-jdoe" -Action Approve
-    
+
     Approve the request.
 
 .EXAMPLE
     .\Approve-AdminAccessRequest.ps1 -RequestID "JIT-20260123120000-jdoe" -Action Deny -Reason "Insufficient justification"
-    
+
     Deny the request.
 
 .NOTES
@@ -56,7 +58,7 @@ param(
     [string]$Reason,
 
     [Parameter(Mandatory = $false)]
-    [string]$ApproverName = $env:USERNAME,
+    [string]$ApproverGroup = "JIT-Approvers",
 
     [Parameter(Mandatory = $false)]
     [string]$RequestQueuePath = "C:\AdminAccess\Requests",
@@ -80,6 +82,13 @@ catch {
 
 #endregion
 
+# Objects from ConvertFrom-Json reject assignment to properties that don't exist yet;
+# Add-Member -Force creates or overwrites the property.
+function Set-RequestField {
+    param($Request, [string]$Name, $Value)
+    $Request | Add-Member -NotePropertyName $Name -NotePropertyValue $Value -Force
+}
+
 Write-Host "`n========================================" -ForegroundColor Cyan
 Write-Host "JIT Admin Access Approval" -ForegroundColor Cyan
 Write-Host "========================================`n" -ForegroundColor Cyan
@@ -102,6 +111,34 @@ Write-Host "  Ticket: $($request.TicketNumber)" -ForegroundColor White
 Write-Host "  Justification: $($request.Justification)" -ForegroundColor White
 Write-Host "  Current Status: $($request.Status)" -ForegroundColor White
 
+# ---- Approver authorization ----
+# Identity comes from the logged-on Windows account, never from a parameter, so one person
+# cannot satisfy -RequiredApprovals by typing several names.
+$ApproverName = ([Security.Principal.WindowsIdentity]::GetCurrent().Name -split '\\')[-1]
+
+if ($ApproverName -eq $request.UserName) {
+    Write-Error "You cannot approve or deny your own request."
+    exit 1
+}
+
+try {
+    $approvers = Get-ADGroupMember -Identity $ApproverGroup -Recursive -ErrorAction Stop |
+        Select-Object -ExpandProperty SamAccountName
+}
+catch {
+    Write-Error "Cannot read approver group '$ApproverGroup': $_"
+    exit 1
+}
+if ($approvers -notcontains $ApproverName) {
+    Write-Error "$ApproverName is not a member of '$ApproverGroup' and cannot act on JIT requests."
+    exit 1
+}
+
+if ($request.Status -in @("Granted", "Denied", "Revoked")) {
+    Write-Error "Request is already '$($request.Status)' - no further action possible."
+    exit 1
+}
+
 #endregion
 
 #region Process Denial
@@ -111,17 +148,17 @@ if ($Action -eq "Deny") {
         Write-Error "Denial reason is required"
         exit 1
     }
-    
+
     Write-Host "`nDenying request..." -ForegroundColor Red
-    
-    $request.Status = "Denied"
-    $request.DeniedBy = $ApproverName
-    $request.DeniedTime = Get-Date
-    $request.DenialReason = $Reason
-    
+
+    Set-RequestField $request Status "Denied"
+    Set-RequestField $request DeniedBy $ApproverName
+    Set-RequestField $request DeniedTime (Get-Date).ToString('o')
+    Set-RequestField $request DenialReason $Reason
+
     # Save updated request
     $request | ConvertTo-Json | Out-File -FilePath $requestFile -Encoding UTF8
-    
+
     # Send denial notification
     $emailBody = @"
 <html>
@@ -144,7 +181,7 @@ if ($Action -eq "Deny") {
 </body>
 </html>
 "@
-    
+
     try {
         Send-MailMessage -To $request.UserEmail `
             -From "JIT-AdminAccess@company.com" `
@@ -153,13 +190,13 @@ if ($Action -eq "Deny") {
             -BodyAsHtml `
             -SmtpServer $SMTPServer `
             -ErrorAction Stop
-        
+
         Write-Host "✓ Denial notification sent to user" -ForegroundColor Green
     }
     catch {
         Write-Warning "Failed to send denial notification: $_"
     }
-    
+
     Write-Host "`n✓ Request denied and user notified`n" -ForegroundColor Green
     exit 0
 }
@@ -172,11 +209,11 @@ Write-Host "`nProcessing approval..." -ForegroundColor Green
 
 # Add approver to list
 if ($null -eq $request.ApprovedBy) {
-    $request.ApprovedBy = @()
+    Set-RequestField $request ApprovedBy @()
 }
 
 if ($request.ApprovedBy -notcontains $ApproverName) {
-    $request.ApprovedBy += $ApproverName
+    Set-RequestField $request ApprovedBy (@($request.ApprovedBy | Where-Object { $_ }) + $ApproverName)
     Write-Host "  Approval recorded from: $ApproverName" -ForegroundColor Green
 }
 else {
@@ -189,19 +226,20 @@ Write-Host "  Total approvals: $approvalCount / $RequiredApprovals" -ForegroundC
 
 if ($approvalCount -ge $RequiredApprovals) {
     Write-Host "`n✓ Required approvals met - granting access" -ForegroundColor Green
-    
+
     try {
         # Add user to group
         Add-ADGroupMember -Identity $request.TargetGroup -Members $request.UserName -ErrorAction Stop
-        
-        $request.Status = "Granted"
-        $request.GrantedTime = Get-Date
-        
+
+        Set-RequestField $request Status "Granted"
+        Set-RequestField $request GrantedTime (Get-Date).ToString('o')
+
         Write-Host "✓ User added to $($request.TargetGroup)" -ForegroundColor Green
-        
+
         # Send grant notification
-        $expirationTime = ([datetime]$request.RequestTime).AddHours($request.Duration)
-        
+        # Same basis as Revoke-ExpiredAdminAccess.ps1: grant time + duration
+        $expirationTime = (Get-Date).AddHours([double]$request.Duration)
+
         $emailBody = @"
 <html>
 <body style="font-family: Arial, sans-serif;">
@@ -232,7 +270,7 @@ if ($approvalCount -ge $RequiredApprovals) {
 </body>
 </html>
 "@
-        
+
         Send-MailMessage -To $request.UserEmail `
             -From "JIT-AdminAccess@company.com" `
             -Subject "Admin Access GRANTED - $RequestID" `
@@ -241,19 +279,19 @@ if ($approvalCount -ge $RequiredApprovals) {
             -Priority High `
             -SmtpServer $SMTPServer `
             -ErrorAction Stop
-        
+
         Write-Host "✓ Grant notification sent to user" -ForegroundColor Green
     }
     catch {
         Write-Error "Failed to grant access: $_"
-        $request.Status = "Error"
-        $request.ErrorMessage = $_.Exception.Message
+        Set-RequestField $request Status "Error"
+        Set-RequestField $request ErrorMessage $_.Exception.Message
     }
 }
 else {
-    $request.Status = "Partially Approved ($approvalCount/$RequiredApprovals)"
+    Set-RequestField $request Status "Partially Approved ($approvalCount/$RequiredApprovals)"
     Write-Host "`n⏳ Waiting for additional approvals ($approvalCount/$RequiredApprovals)" -ForegroundColor Yellow
-    
+
     # Send notification to user about partial approval
     $emailBody = @"
 <html>
@@ -276,7 +314,7 @@ else {
 </body>
 </html>
 "@
-    
+
     try {
         Send-MailMessage -To $request.UserEmail `
             -From "JIT-AdminAccess@company.com" `

@@ -1,4 +1,4 @@
-################################################
+﻿################################################
 # Author: Luis Ramirez                         #
 # Created: 9-8-2022                            #
 # Updated: 1-23-2026                           #
@@ -9,7 +9,7 @@
 
 .DESCRIPTION
     Implements Zero-Trust privileged access management by requesting temporary elevation.
-    
+
     Workflow:
     1. User requests temporary admin access
     2. Request logged with ticket number, reason, duration
@@ -17,7 +17,7 @@
     4. Upon approval, elevated access granted for specified time
     5. Automatic revocation after expiration
     6. All actions logged for compliance
-    
+
     Security Features:
     - Requires business justification (ticket number)
     - Maximum duration limits (2-8 hours)
@@ -25,7 +25,7 @@
     - Automatic expiration
     - Complete audit trail
     - Email notifications at key stages
-    
+
 .PARAMETER UserName
     User requesting access (default: current user)
 
@@ -46,7 +46,7 @@
 
 .EXAMPLE
     .\Request-JITAdminAccess.ps1 -TargetGroup "Server Administrators" -Duration 4 -TicketNumber "INC0012345" -Justification "Emergency server maintenance"
-    
+
     Request 4-hour access to Server Administrators group.
 
 .NOTES
@@ -54,7 +54,7 @@
     - Active Directory module
     - Permissions to read/write AD
     - Access to approval database/queue
-    
+
     Companion Scripts:
     - Approve-AdminAccessRequest.ps1 (for approvers)
     - Revoke-ExpiredAdminAccess.ps1 (scheduled task)
@@ -110,7 +110,7 @@ function Write-JITLog {
         [ValidateSet("Info", "Warning", "Error", "Success")]
         [string]$Level = "Info"
     )
-    
+
     $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
     $color = switch ($Level) {
         "Success" { "Green" }
@@ -118,9 +118,9 @@ function Write-JITLog {
         "Error" { "Red" }
         default { "White" }
     }
-    
+
     Write-Host "[$timestamp] [$Level] $Message" -ForegroundColor $color
-    
+
     # Also log to audit file
     $logFile = Join-Path $RequestQueuePath "audit.log"
     "[$timestamp] [$Level] [$UserName] $Message" | Out-File -FilePath $logFile -Append
@@ -190,8 +190,8 @@ $request = [PSCustomObject]@{
     Duration = $Duration
     TicketNumber = $TicketNumber
     Justification = $Justification
-    RequestTime = $requestTime
-    ExpirationTime = $expirationTime
+    RequestTime = $requestTime.ToString('o')
+    ExpirationTime = $expirationTime.ToString('o')
     Status = "Pending Approval"
     ApprovedBy = @()
     GrantedTime = $null
@@ -267,7 +267,7 @@ foreach ($approver in $EmailApprovers) {
             -Priority High `
             -SmtpServer $SMTPServer `
             -ErrorAction Stop
-        
+
         Write-JITLog "  Email sent to $approver" -Level Success
     }
     catch {
@@ -302,7 +302,7 @@ if ($user.EmailAddress) {
 </body>
 </html>
 "@
-    
+
     try {
         Send-MailMessage -To $user.EmailAddress `
             -From "JIT-AdminAccess@company.com" `
@@ -311,7 +311,7 @@ if ($user.EmailAddress) {
             -BodyAsHtml `
             -SmtpServer $SMTPServer `
             -ErrorAction Stop
-        
+
         Write-JITLog "User notification sent to $($user.EmailAddress)" -Level Success
     }
     catch {

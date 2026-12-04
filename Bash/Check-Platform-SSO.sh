@@ -32,6 +32,10 @@
 LOG_FILE="/var/log/platform-sso-check.log"
 SSO_PLIST="/Library/Preferences/com.apple.security.enterprisesso.plist"
 
+# Platform SSO state is per user - query it in the console user's context, not root's
+console_user=$(stat -f "%Su" /dev/console)
+console_uid=$(id -u "$console_user" 2>/dev/null)
+
 # Logging function
 log_message() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" | tee -a "$LOG_FILE"
@@ -54,10 +58,10 @@ fi
 # Check if Platform SSO plist exists
 if [ -f "$SSO_PLIST" ]; then
     log_message "Platform SSO configuration file found"
-    
+
     # Read SSO configuration
     sso_enabled=$(defaults read "$SSO_PLIST" SSOEnabled 2>/dev/null)
-    
+
     if [ "$sso_enabled" = "1" ]; then
         log_message "Platform SSO is ENABLED"
     else
@@ -71,29 +75,29 @@ fi
 # Check for SSO extension using app-sso command (macOS 13+)
 if command -v app-sso >/dev/null 2>&1; then
     log_message "Checking Platform SSO status via app-sso command..."
-    
-    sso_status=$(app-sso platform -s 2>&1)
-    
+
+    sso_status=$(launchctl asuser "$console_uid" sudo -u "$console_user" app-sso platform -s 2>&1)
+
     if echo "$sso_status" | grep -iq "configured"; then
         log_message "Platform SSO is CONFIGURED"
         log_message "$sso_status"
-        
+
         # Check if user is signed in
         if echo "$sso_status" | grep -iq "signed in\|authenticated"; then
             log_message "User is SIGNED IN to Platform SSO"
-            
+
             osascript -e 'display dialog "Platform SSO Status: Active ✓\n\nYou are signed in to Azure AD/Entra ID.\n\nSeamless authentication is enabled for:\n- Microsoft 365\n- Corporate web apps\n- Windows file shares (SMB)\n- Conditional Access compliance" buttons {"OK"} default button 1 with icon note with title "Platform SSO: Healthy"'
             exit 0
         else
             log_message "WARNING: Platform SSO configured but user not signed in"
-            
+
             osascript -e 'display dialog "Platform SSO is configured but you are not signed in.\n\nPlease sign in to enable seamless authentication.\n\nGo to:\nSystem Settings > Users & Groups > [Your Account]" buttons {"OK"} default button 1 with icon caution with title "Platform SSO: Sign-In Required"'
             exit 2
         fi
     else
         log_message "Platform SSO is NOT configured"
         log_message "$sso_status"
-        
+
         osascript -e 'display dialog "Platform SSO is not configured on this Mac.\n\nTo enable Azure AD/Entra ID integration:\n1. Contact IT to deploy Platform SSO profile via JAMF\n2. Requires Extensible SSO configuration profile\n3. Enables seamless authentication to Microsoft 365 and corporate resources" buttons {"OK"} default button 1 with icon caution with title "Platform SSO: Not Configured"'
         exit 3
     fi
@@ -107,10 +111,10 @@ company_portal_installed=$(ls /Applications/ | grep -i "Company Portal")
 
 if [ -n "$company_portal_installed" ]; then
     log_message "Microsoft Company Portal installed: $company_portal_installed"
-    
+
     # Check if extension is loaded
     extension_loaded=$(pluginkit -m -A -D -i com.microsoft.CompanyPortalMac.ssoextension 2>/dev/null)
-    
+
     if [ -n "$extension_loaded" ]; then
         log_message "Company Portal SSO extension is loaded"
     else
@@ -122,7 +126,7 @@ else
 fi
 
 # Check MDM enrollment (Platform SSO requires MDM)
-mdm_enrolled=$(profiles status -type enrollment 2>/dev/null | grep "Enrolled via DEP")
+mdm_enrolled=$(profiles status -type enrollment 2>/dev/null | grep "Enrolled via DEP: Yes")
 
 if [ -n "$mdm_enrolled" ]; then
     log_message "Device is enrolled in MDM via DEP/ADE"

@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Automated file share provisioning with Active Directory security group creation.
 
@@ -51,7 +51,7 @@
 
 .EXAMPLE
     .\New-FileShareWithADGroup.ps1 -ShareName "Finance-Reports" -Department "Finance" -QuotaGB 500
-    
+
     Creates Finance-Reports share with 500GB quota and AD groups:
     - FS_Finance-Reports_Read
     - FS_Finance-Reports_Modify
@@ -59,7 +59,7 @@
 
 .EXAMPLE
     .\New-FileShareWithADGroup.ps1 -ShareName "ProjectX" -ShareType Project -Department "IT" -DFSPath "\\contoso.com\DFS\Projects"
-    
+
     Creates project share with DFS integration.
 
 .NOTES
@@ -67,18 +67,18 @@
     Created: 2-14-2021
     Updated: 1-24-2026
     Version: 2.1
-    
+
     Requirements:
     - ActiveDirectory module
     - DFS Management Tools (RSAT-DFS-Mgmt-Con)
     - File Server Resource Manager (FS-Resource-Manager)
     - Domain Admin or delegated permissions
-    
+
     Group Strategy:
     Current: Creates Global groups and assigns permissions directly (simpler, works for single domain)
     Alternative: AGDLP model available as commented code (see line ~170) - uses Domain Local groups
                  for permissions with Global groups for user membership (Microsoft best practice)
-    
+
     Change Log:
     2.1 - Added DFS namespace support, quota management
     2.0 - Modernized for Server 2019/2022, added ABE
@@ -123,12 +123,15 @@ param(
 if (-not (Test-Path $LogPath)) { New-Item -ItemType Directory -Path $LogPath -Force | Out-Null }
 $logFile = Join-Path $LogPath "ShareCreation_$($ShareName)_$(Get-Date -Format 'yyyyMMdd_HHmmss').log"
 
+$script:provisioningErrors = 0
+
 function Write-Log {
     param([string]$Message, [string]$Level = "INFO")
+    if ($Level -eq "ERROR") { $script:provisioningErrors++ }
     $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
     $logMessage = "[$timestamp] [$Level] $Message"
     Add-Content -Path $logFile -Value $logMessage
-    
+
     switch ($Level) {
         "ERROR" { Write-Host $logMessage -ForegroundColor Red }
         "WARNING" { Write-Host $logMessage -ForegroundColor Yellow }
@@ -179,10 +182,10 @@ Write-Log "Creating AD security groups in OU: $ouPath"
 
 foreach ($groupType in $groups.Keys) {
     $groupName = $groups[$groupType]
-    
+
     try {
         $existingGroup = Get-ADGroup -Filter "Name -eq '$groupName'" -ErrorAction SilentlyContinue
-        
+
         if (-not $existingGroup) {
             New-ADGroup -Name $groupName `
                         -GroupScope Global `
@@ -190,7 +193,7 @@ foreach ($groupType in $groups.Keys) {
                         -Path $ouPath `
                         -Description "File share access: $ShareName ($groupType)" `
                         -ErrorAction Stop
-            
+
             Write-Log "Created AD group: $groupName" "SUCCESS"
         } else {
             Write-Log "AD group already exists: $groupName" "WARNING"
@@ -240,10 +243,10 @@ Write-Log "Creating AGDLP group structure (Domain Local + Global groups)"
 # Create Domain Local groups (receive permissions)
 foreach ($groupType in $domainLocalGroups.Keys) {
     $groupName = $domainLocalGroups[$groupType]
-    
+
     try {
         $existingGroup = Get-ADGroup -Filter "Name -eq '$groupName'" -ErrorAction SilentlyContinue
-        
+
         if (-not $existingGroup) {
             New-ADGroup -Name $groupName `
                         -GroupScope DomainLocal `
@@ -251,7 +254,7 @@ foreach ($groupType in $domainLocalGroups.Keys) {
                         -Path $ouPath `
                         -Description "File share permissions: $ShareName ($groupType access)" `
                         -ErrorAction Stop
-            
+
             Write-Log "Created Domain Local group: $groupName" "SUCCESS"
         } else {
             Write-Log "Domain Local group already exists: $groupName" "WARNING"
@@ -264,10 +267,10 @@ foreach ($groupType in $domainLocalGroups.Keys) {
 # Create Global groups (contain users)
 foreach ($groupType in $globalGroups.Keys) {
     $groupName = $globalGroups[$groupType]
-    
+
     try {
         $existingGroup = Get-ADGroup -Filter "Name -eq '$groupName'" -ErrorAction SilentlyContinue
-        
+
         if (-not $existingGroup) {
             New-ADGroup -Name $groupName `
                         -GroupScope Global `
@@ -275,7 +278,7 @@ foreach ($groupType in $globalGroups.Keys) {
                         -Path $ouPath `
                         -Description "User membership: $ShareName ($groupType users)" `
                         -ErrorAction Stop
-            
+
             Write-Log "Created Global group: $groupName" "SUCCESS"
         } else {
             Write-Log "Global group already exists: $groupName" "WARNING"
@@ -295,7 +298,7 @@ foreach ($groupType in $domainLocalGroups.Keys) {
         Add-ADGroupMember -Identity $domainLocalGroups[$groupType] `
                           -Members $globalGroups[$groupType] `
                           -ErrorAction Stop
-        
+
         Write-Log "Added $($globalGroups[$groupType]) to $($domainLocalGroups[$groupType])" "SUCCESS"
     } catch {
         Write-Log "Failed to nest groups for $groupType" "ERROR"
@@ -322,7 +325,7 @@ Write-Log "Creating SMB share: $ShareName"
 
 try {
     $shareExists = Get-SmbShare -Name $ShareName -ErrorAction SilentlyContinue
-    
+
     if (-not $shareExists) {
         $shareParams = @{
             Name = $ShareName
@@ -332,11 +335,11 @@ try {
             ChangeAccess = $groups.Modify
             ReadAccess = $groups.Read
         }
-        
+
         if ($EnableABE) {
             $shareParams.Add('FolderEnumerationMode', 'AccessBased')
         }
-        
+
         New-SmbShare @shareParams -ErrorAction Stop
         Write-Log "SMB share created successfully" "SUCCESS"
     } else {
@@ -352,13 +355,13 @@ Write-Log "Configuring NTFS permissions"
 
 try {
     $acl = Get-Acl $fullSharePath
-    
+
     # Disable inheritance
     $acl.SetAccessRuleProtection($true, $false)
-    
+
     # Remove existing permissions
     $acl.Access | ForEach-Object { $acl.RemoveAccessRule($_) | Out-Null }
-    
+
     # Add System and Administrators
     $systemRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
         "NT AUTHORITY\SYSTEM", "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow"
@@ -366,10 +369,10 @@ try {
     $adminRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
         "BUILTIN\Administrators", "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow"
     )
-    
+
     $acl.AddAccessRule($systemRule)
     $acl.AddAccessRule($adminRule)
-    
+
     # Add group permissions
     $readRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
         $groups.Read, "ReadAndExecute", "ContainerInherit,ObjectInherit", "None", "Allow"
@@ -380,14 +383,14 @@ try {
     $fullControlRule = New-Object System.Security.AccessControl.FileSystemAccessRule(
         $groups.FullControl, "FullControl", "ContainerInherit,ObjectInherit", "None", "Allow"
     )
-    
+
     $acl.AddAccessRule($readRule)
     $acl.AddAccessRule($modifyRule)
     $acl.AddAccessRule($fullControlRule)
-    
+
     Set-Acl -Path $fullSharePath -AclObject $acl
     Write-Log "NTFS permissions configured successfully" "SUCCESS"
-    
+
 } catch {
     Write-Log "Failed to set NTFS permissions: $_" "ERROR"
 }
@@ -395,11 +398,11 @@ try {
 # Configure quota if specified
 if ($QuotaGB) {
     Write-Log "Configuring quota: $QuotaGB GB"
-    
+
     try {
         # Check if FSRM is available
         $fsrmAvailable = Get-Command New-FsrmQuota -ErrorAction SilentlyContinue
-        
+
         if ($fsrmAvailable) {
             New-FsrmQuota -Path $fullSharePath -Size ($QuotaGB * 1GB) -Threshold 85,95 -ErrorAction Stop
             Write-Log "Quota configured successfully" "SUCCESS"
@@ -414,10 +417,18 @@ if ($QuotaGB) {
 # Create DFS link if specified
 if ($DFSPath) {
     Write-Log "Creating DFS link: $DFSPath\$ShareName"
-    
+
     try {
         $dfsTarget = "\\$env:COMPUTERNAME\$ShareName"
-        New-DfsnFolderTarget -Path "$DFSPath\$ShareName" -TargetPath $dfsTarget -ErrorAction Stop
+        $dfsFolderPath = "$DFSPath\$ShareName"
+        if (Get-DfsnFolder -Path $dfsFolderPath -ErrorAction SilentlyContinue) {
+            # Folder already exists - add this server as an additional target
+            New-DfsnFolderTarget -Path $dfsFolderPath -TargetPath $dfsTarget -ErrorAction Stop | Out-Null
+        }
+        else {
+            # New-DfsnFolderTarget requires an existing folder; create the folder with its first target
+            New-DfsnFolder -Path $dfsFolderPath -TargetPath $dfsTarget -ErrorAction Stop | Out-Null
+        }
         Write-Log "DFS link created successfully" "SUCCESS"
     } catch {
         Write-Log "Failed to create DFS link: $_" "ERROR"
@@ -440,7 +451,12 @@ Write-Log "  Modify:          $($groups.Modify)"
 Write-Log "  Full Control:    $($groups.FullControl)"
 Write-Log "=========================================="
 
-Write-Log "`nFile share provisioning completed successfully!" "SUCCESS"
+if ($script:provisioningErrors -eq 0) {
+    Write-Log "`nFile share provisioning completed successfully!" "SUCCESS"
+}
+else {
+    Write-Log "`nFile share provisioning completed with $($script:provisioningErrors) error(s) - review the log" "WARNING"
+}
 Write-Log "Log file: $logFile"
 
 # Output object for pipeline use
@@ -453,6 +469,6 @@ Write-Log "Log file: $logFile"
     ModifyGroup = $groups.Modify
     FullControlGroup = $groups.FullControl
     QuotaGB = $QuotaGB
-    Status = "Success"
+    Status = if ($script:provisioningErrors -eq 0) { "Success" } else { "CompletedWithErrors" }
     LogFile = $logFile
 }

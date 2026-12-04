@@ -32,7 +32,7 @@
 #----------VARIABLES---------
 
 # Detect WiFi service name (may be "Wi-Fi" or "AirPort" on older systems)
-wifiOrAirport=$(/usr/sbin/networksetup -listallnetworkservices | grep -Ei '(Wi-Fi|AirPort)')
+wifiOrAirport=$(/usr/sbin/networksetup -listallnetworkservices | grep -Ei '(Wi-Fi|AirPort)' | head -1)
 
 # Dynamically detect WiFi interface (handles Apple Silicon M-series Macs)
 wirelessDevice=$(networksetup -listallhardwareports | awk "/$wifiOrAirport/,/Device/" | awk 'NR==2' | cut -d " " -f 2)
@@ -53,51 +53,51 @@ listSSID="$(networksetup -listpreferredwirelessnetworks "$wirelessDevice" 2>/dev
 if [ -z "$listSSID" ] || echo "$listSSID" | grep -q "There are no preferred wireless networks"; then
     osascript -e 'display dialog "No saved WiFi networks found.\n\nYour preferred network list is empty." buttons {"OK"} default button 1 with icon note with title "WiFi Cleanup"'
     exit 0
-fi 
-	
+fi
+
 
 #----------START SCRIPT--------
 
-	# Prompts for user to dollow in order to remove SSID's from Preferred Network List 	
-	dialog="$(osascript -e 'tell app "System Events" to display dialog "Below is a list of all Wi-Fi Networks you have previoiusly connected to. In order to remove a network from the list follow the instructions on the following prompts. 
-		
+	# Prompts for user to dollow in order to remove SSID's from Preferred Network List
+	dialog="$(osascript -e 'tell app "System Events" to display dialog "Below is a list of all Wi-Fi Networks you have previoiusly connected to. In order to remove a network from the list follow the instructions on the following prompts.
+
 		'"$listSSID"' " buttons {"Ok"} default button "Ok"')"
 
-	if [ "$dialog" = "button returned:Ok" ]; 
+	if [ "$dialog" = "button returned:Ok" ];
 		then
-			
+
 			#prompt for user to enter SSID to remove
 			undesiredNetwork="$(osascript -e 'Tell application "System Events" to display dialog "Please enter your the name of the Wi-Fi network you would like to remove" default answer ""' -e 'text returned of result' 2>/dev/null)"
 			# Remove the  SSID from the list of preferred networks
 			echo "Removing $undesiredNetwork from Preferred Networks list"
 				networksetup -removepreferredwirelessnetwork "$wirelessDevice" "$undesiredNetwork"
-				networksetup -listpreferredwirelessnetworks en0
+				networksetup -listpreferredwirelessnetworks "$wirelessDevice"
 			# Prompt for User to continue Forgetting Networks
 			dialog2="$(osascript -e 'tell app "System Events" to display dialog "Would you like to remove additional neworks?" buttons {"Yes", "No"}default button "Yes"')"
 	fi
 
-	
+
 	# If user selects Yes Continue with Loop, end on No
 	while [[ "$dialog2" == "button returned:Yes" ]]
 	do
-		if [ "$dialog" = "button returned:Ok" ]; 
+		if [ "$dialog" = "button returned:Ok" ];
 			then
 				#update SSID list
-				listSSID="$(networksetup -listpreferredwirelessnetworks en0)"
+				listSSID="$(networksetup -listpreferredwirelessnetworks "$wirelessDevice")"
 				#List SSID
-				osascript -e 'tell app "System Events" to display dialog "Below is an updated list of all Wi-Fi Networks. 
-						
+				osascript -e 'tell app "System Events" to display dialog "Below is an updated list of all Wi-Fi Networks.
+
 				'"$listSSID"' " buttons {"Ok"} default button "Ok"'
-						
+
 				#prompt for user to enter SSID to remove
 				undesiredNetwork="$(osascript -e 'Tell application "System Events" to display dialog "Please enter your the name of the Wi-Fi network you would like to remove" default answer ""' -e 'text returned of result' 2>/dev/null)"
 				# Remove the  SSID from the list of preferred networks
 				echo "Removing $undesiredNetwork from Preferred Networks list"
 					networksetup -removepreferredwirelessnetwork "$wirelessDevice" "$undesiredNetwork"
-					networksetup -listpreferredwirelessnetworks en0
+					networksetup -listpreferredwirelessnetworks "$wirelessDevice"
 				dialog2="$(osascript -e 'tell app "System Events" to display dialog "Would you like to remove additional neworks?" buttons {"Yes", "No"}default button "Yes"')"
 		fi
 	done
 
-	
+
 

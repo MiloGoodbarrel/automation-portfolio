@@ -1,4 +1,4 @@
-################################################
+﻿################################################
 # Author: Luis Ramirez                         #
 # Created: 5-11-2023                           #
 # Updated: 1-23-2026                           #
@@ -9,18 +9,18 @@
 
 .DESCRIPTION
     Scheduled task script that runs periodically to revoke expired elevated access.
-    
+
     Features:
     - Scans all granted access requests
     - Revokes access that has exceeded duration
     - Sends revocation notifications
     - Updates request status
     - Logs all actions for compliance
-    
+
     Recommended Schedule:
     - Run every 15-30 minutes
     - Runs as SYSTEM or service account with AD permissions
-    
+
 .PARAMETER RequestQueuePath
     Path to request queue
 
@@ -32,17 +32,17 @@
 
 .EXAMPLE
     .\Revoke-ExpiredAdminAccess.ps1
-    
+
     Revoke all expired access.
 
 .EXAMPLE
     .\Revoke-ExpiredAdminAccess.ps1 -DryRun
-    
+
     Test mode - see what would be revoked.
 
 .NOTES
     Setup as Scheduled Task:
-    
+
     $action = New-ScheduledTaskAction -Execute "PowerShell.exe" -Argument "-File C:\Scripts\Revoke-ExpiredAdminAccess.ps1"
     $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 15) -RepetitionDuration ([TimeSpan]::MaxValue)
     Register-ScheduledTask -TaskName "JIT-Admin-Access-Revocation" -Action $action -Trigger $trigger -User "SYSTEM" -RunLevel Highest
@@ -76,13 +76,28 @@ catch {
 
 #region Helper Functions
 
+# Objects from ConvertFrom-Json reject assignment to new properties (e.g. RevokedReason);
+# Add-Member -Force creates or overwrites them.
+function Set-RequestField {
+    param($Request, [string]$Name, $Value)
+    $Request | Add-Member -NotePropertyName $Name -NotePropertyValue $Value -Force
+}
+
+# Accept both ISO-8601 strings (current format) and DateTime values
+function ConvertTo-RequestDate {
+    param($Value)
+    if ($Value -is [datetime]) { return $Value }
+    return [datetime]::Parse([string]$Value, [Globalization.CultureInfo]::InvariantCulture,
+        [Globalization.DateTimeStyles]::RoundtripKind)
+}
+
 function Write-RevocationLog {
     param(
         [string]$Message,
         [ValidateSet("Info", "Warning", "Error", "Success")]
         [string]$Level = "Info"
     )
-    
+
     $timestamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
     $color = switch ($Level) {
         "Success" { "Green" }
@@ -90,9 +105,9 @@ function Write-RevocationLog {
         "Error" { "Red" }
         default { "White" }
     }
-    
+
     Write-Host "[$timestamp] [$Level] $Message" -ForegroundColor $color
-    
+
     # Log to file
     $logFile = Join-Path $RequestQueuePath "revocation-$(Get-Date -Format 'yyyyMM').log"
     "[$timestamp] [$Level] $Message" | Out-File -FilePath $logFile -Append
@@ -134,43 +149,47 @@ $currentTime = Get-Date
 foreach ($file in $requestFiles) {
     try {
         $request = Get-Content $file.FullName | ConvertFrom-Json
-        
+
         # Only process granted requests
         if ($request.Status -ne "Granted") {
             continue
         }
-        
+
         $activeCount++
-        
+
         # Calculate expiration
-        $grantedTime = [datetime]$request.GrantedTime
+        $grantedTime = ConvertTo-RequestDate $request.GrantedTime
         $expirationTime = $grantedTime.AddHours($request.Duration)
-        
+
         # Check if expired
         if ($currentTime -gt $expirationTime) {
             $minutesOverdue = [math]::Round(($currentTime - $expirationTime).TotalMinutes, 1)
-            
+
             Write-RevocationLog "EXPIRED: $($request.RequestID) - User: $($request.UserName), Group: $($request.TargetGroup), Overdue: $minutesOverdue min" -Level Warning
-            
+
             if ($DryRun) {
                 Write-RevocationLog "  WOULD REVOKE: Remove $($request.UserName) from $($request.TargetGroup)" -Level Warning
             }
             else {
                 try {
                     # Remove user from group
-                    Remove-ADGroupMember -Identity $request.TargetGroup -Members $request.UserName -Confirm:$false -ErrorAction Stop
-                    
+                    $groupDN = (Get-ADGroup -Identity $request.TargetGroup -ErrorAction Stop).DistinguishedName
+                    $memberOf = (Get-ADUser -Identity $request.UserName -Properties MemberOf -ErrorAction Stop).MemberOf
+                    if ($memberOf -contains $groupDN) {
+                        Remove-ADGroupMember -Identity $request.TargetGroup -Members $request.UserName -Confirm:$false -ErrorAction Stop
+                    }
+
                     # Update request status
-                    $request.Status = "Revoked"
-                    $request.RevokedTime = $currentTime
-                    $request.RevokedReason = "Automatic expiration after $($request.Duration) hours"
-                    
+                    Set-RequestField $request Status "Revoked"
+                    Set-RequestField $request RevokedTime $currentTime.ToString('o')
+                    Set-RequestField $request RevokedReason "Automatic expiration after $($request.Duration) hours"
+
                     # Save updated request
                     $request | ConvertTo-Json | Out-File -FilePath $file.FullName -Encoding UTF8
-                    
+
                     Write-RevocationLog "  ✓ REVOKED: $($request.UserName) removed from $($request.TargetGroup)" -Level Success
                     $revokedCount++
-                    
+
                     # Send revocation notification
                     $emailBody = @"
 <html>
@@ -202,7 +221,7 @@ foreach ($file in $requestFiles) {
 </body>
 </html>
 "@
-                    
+
                     try {
                         Send-MailMessage -To $request.UserEmail `
                             -From "JIT-AdminAccess@company.com" `
@@ -211,7 +230,7 @@ foreach ($file in $requestFiles) {
                             -BodyAsHtml `
                             -SmtpServer $SMTPServer `
                             -ErrorAction Stop
-                        
+
                         Write-RevocationLog "    Email notification sent to $($request.UserEmail)" -Level Success
                     }
                     catch {
